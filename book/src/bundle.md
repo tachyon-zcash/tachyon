@@ -164,7 +164,7 @@ end
 
 `bundle::Plan::new` panics if a descriptor repeats among the planned spends and outputs.
 
-Signing a `bundle::Plan` returns a descriptor-keyed action signature map and the binding signature. Independently, `stamp::Plan::prove` returns the stamp, a descriptor-keyed map of tachygram pairs, the change commitment, and the chosen fee.
+Signing a `bundle::Plan` returns `Signatures`: a descriptor-keyed action signature map and the binding signature. Independently, `stamp::Plan::prove` returns the stamp, a descriptor-keyed map of tachygram pairs, the change commitment, and the chosen fee.
 
 `bundle::Plan::assemble(signatures, proof)` combines their outputs with the plan. It requires the plan, pair map, and signature map to have identical descriptor keys and panics if they differ. It joins both maps in descriptor order into `actions` and attaches the fee, change, and stamp. This checks keys, not pair values or proof validity. Signing and proving may run in either order or concurrently.
 
@@ -237,7 +237,7 @@ Neither the stamp proof nor a signature binds the list. It enters [$\mathsf{hSta
 
 The reader rejects a size above Ragu's transport bound before buffering `sizeProofTachyon` bytes for `proofTachyon`. Ragu's decoder validates the envelope and exact length of that frame.
 
-In the crate today, a stamped block item carries a compressed proof in `proofTachyon`. The crate uses the same trailer for an uncompressed proof when [lifting](./proof-tree.md#stamp-anchor), [merging or unmerging](./aggregation.md#merge-to-produce-aggregate) a stamp.
+A bundle with state `0x01` in a block or the mempool carries a compressed proof in `proofTachyon`. Outside blocks and the mempool, the same encoding can carry an uncompressed proof, so that a stamp can be kept or passed on for [lifting](./proof-tree.md#stamp-anchor), [merging or unmerging](./aggregation.md#merge-to-produce-aggregate).
 
 [`hStampProofTachyon`](./transaction-identifiers.md) covers the stamp proof, the anchor and the tachygram set commitment. A verifier rebuilds the stamp proof's header from the last two. The stamp proof enters as its Ragu-encoded bytes, including the envelope. The definition is the same whichever stamp proof `proofTachyon` holds.
 

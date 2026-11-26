@@ -66,8 +66,9 @@ fn sign_and_apply_signatures_verify_every_plan_shape() {
         let sighash = mock_sighash(plan.commitment().unwrap());
         let signatures = plan.sign(rng, &sighash, &ask).unwrap();
         plan.verify_signatures(&sighash, &signatures).unwrap();
-        let (authorized, _) = signatures;
-        let applied = plan.apply_signatures(rng, &sighash, authorized).unwrap();
+        let applied = plan
+            .apply_signatures(rng, &sighash, signatures.actions)
+            .unwrap();
         plan.verify_signatures(&sighash, &applied).unwrap();
     }
 }
@@ -117,16 +118,16 @@ fn apply_signatures_with_shuffled_sigs_fails_verification() {
     let plan = Plan::new(vec![spend_a, spend_b], vec![], wallet.random_note(0));
 
     let sighash = mock_sighash(plan.commitment().unwrap());
-    let (action_sigs, _) = plan.sign(rng, &sighash, &ask).unwrap();
-    let mut sigs: Vec<action::Signature> = action_sigs.into_values().collect();
+    let signatures = plan.sign(rng, &sighash, &ask).unwrap();
+    let mut sigs: Vec<action::Signature> = signatures.actions.into_values().collect();
 
     sigs.reverse();
     let authorized = plan.descriptors().into_iter().zip(sigs).collect();
 
-    let signatures = plan.apply_signatures(rng, &sighash, authorized).unwrap();
+    let applied = plan.apply_signatures(rng, &sighash, authorized).unwrap();
 
     assert_matches!(
-        plan.verify_signatures(&sighash, &signatures),
+        plan.verify_signatures(&sighash, &applied),
         Err(SignatureError::Action(_))
     );
 }
@@ -837,13 +838,14 @@ fn bundles_round_trip_at_action_count_limits() {
     let wallet = WalletSim::new(shared_sk());
     let max_fee_note = wallet.random_note(0);
     let plan = Plan::new(vec![], vec![], max_fee_note);
-    let (_, binding_sig) = plan
+    let binding_sig = plan
         .sign(
             rng,
             &mock_sighash(plan.commitment().unwrap()),
             &wallet.sk.derive_auth_private(),
         )
-        .unwrap();
+        .unwrap()
+        .binding;
     let (descriptor, signature) = random_action(rng);
     assert_eq!((WalletRank::num_coeffs() - 2) / 2, 4095);
     for n in [0, 4095] {

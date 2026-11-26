@@ -90,9 +90,12 @@
 //! whole trailer is read. The standalone stamp reader checks
 //! `nAdjunctsTachyon + 1 <= 8191` before reading the adjunct list.
 //!
-//! In this crate, a stamped block item, [`TachyonBundle`], carries a
+//! A bundle with state `0x01` in a block or the mempool carries a
 //! [`Compressed`](stamp::Compressed) proof in `proofTachyon`.
-//! `Bundle<Stamp<Uncompressed>>` uses the same `0x01` layout.
+//! `Bundle<Stamp<Uncompressed>>` reads and writes the same `0x01` encoding
+//! with its uncompressed proof in `proofTachyon`. A wallet or aggregator uses
+//! this to keep or pass on a stamp it will still lift, merge or unmerge.
+//! [`TachyonBundle::read`] rejects that encoding.
 //!
 //! ## Stripped stamp
 //!
@@ -327,6 +330,17 @@ pub enum PlanError {
     BalanceOverflow,
 }
 
+/// A bundle plan's signatures: one per action, keyed by descriptor, and the
+/// binding signature.
+#[derive(Clone, Debug)]
+pub struct Signatures {
+    /// Each planned action's signature.
+    pub actions: BTreeMap<action::Descriptor, action::Signature>,
+
+    /// The binding signature.
+    pub binding: Signature,
+}
+
 /// A complete bundle plan, awaiting authorization.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -486,9 +500,6 @@ impl Plan {
     /// Derives each `alpha` from the action's `theta` and the commitment of
     /// its note.
     ///
-    /// Returns the descriptor-keyed action signatures and the binding
-    /// signature.
-    ///
     /// # Errors
     ///
     /// Returns [`value::OutOfRange`] if the planned balance is out of range.
@@ -497,8 +508,7 @@ impl Plan {
         rng: &mut RNG,
         sighash: &[u8; 32],
         ask: &private::SpendAuthorizingKey,
-    ) -> Result<(BTreeMap<action::Descriptor, action::Signature>, Signature), value::OutOfRange>
-    {
+    ) -> Result<Signatures, value::OutOfRange> {
         self.value_balance()?;
         let mut authorized: BTreeMap<action::Descriptor, action::Signature> = BTreeMap::new();
 
@@ -516,14 +526,14 @@ impl Plan {
             authorized.insert(plan.descriptor(), rsk.sign(rng, sighash));
         }
 
-        Ok((authorized, self.derive_bsk_private().sign(rng, sighash)))
+        Ok(Signatures {
+            actions: authorized,
+            binding: self.derive_bsk_private().sign(rng, sighash),
+        })
     }
 
     /// Apply externally-produced action signatures and then sign the bundle
     /// with the [`private::BindingSigningKey`].
-    ///
-    /// Returns the descriptor-keyed action signatures and the binding
-    /// signature.
     ///
     /// # Errors
     ///
@@ -534,16 +544,18 @@ impl Plan {
         rng: &mut RNG,
         sighash: &[u8; 32],
         authorized: BTreeMap<action::Descriptor, action::Signature>,
-    ) -> Result<(BTreeMap<action::Descriptor, action::Signature>, Signature), PlanError> {
+    ) -> Result<Signatures, PlanError> {
         self.value_balance()
             .map_err(|_err| PlanError::BalanceOverflow)?;
 
         if self.descriptors() != authorized.keys().copied().collect() {
             return Err(PlanError::ActionSigMismatch);
         }
-        let binding_sig = self.derive_bsk_private().sign(rng, sighash);
 
-        Ok((authorized, binding_sig))
+        Ok(Signatures {
+            actions: authorized,
+            binding: self.derive_bsk_private().sign(rng, sighash),
+        })
     }
 
     /// Verify the binding signature and each keyed action signature.
@@ -559,21 +571,20 @@ impl Plan {
     pub fn verify_signatures(
         &self,
         sighash: &[u8; 32],
-        signatures: &(BTreeMap<action::Descriptor, action::Signature>, Signature),
+        signatures: &Signatures,
     ) -> Result<(), SignatureError> {
-        let action_sigs = &signatures.0;
-        let binding_sig = &signatures.1;
-        self.assert_signing_descriptors(action_sigs);
+        self.assert_signing_descriptors(&signatures.actions);
         let bvk = public::BindingVerificationKey::derive(
-            action_sigs
+            signatures
+                .actions
                 .keys()
                 .map(|desc| desc.cv)
                 .chain([self.max_fee_note.cv_feemax()]),
             self.signed_balance(),
         );
-        bvk.verify(sighash, binding_sig)
-            .map_err(|_err| SignatureError::Binding(*binding_sig))?;
-        for (desc, sig) in action_sigs {
+        bvk.verify(sighash, &signatures.binding)
+            .map_err(|_err| SignatureError::Binding(signatures.binding))?;
+        for (desc, sig) in &signatures.actions {
             desc.rk
                 .verify(sighash, sig)
                 .map_err(|_err| SignatureError::Action(*sig))?;
@@ -610,7 +621,7 @@ impl Plan {
     )]
     pub fn assemble(
         &self,
-        (action_sigs, binding_sig): (BTreeMap<action::Descriptor, action::Signature>, Signature),
+        signatures: Signatures,
         (stamp, pairs, cm_change, fee): (
             Stamp<stamp::Uncompressed>,
             BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
@@ -619,10 +630,12 @@ impl Plan {
         ),
     ) -> Bundle<Stamp<stamp::Uncompressed>> {
         assert!(
-            self.descriptors().iter().eq(action_sigs.keys()) && action_sigs.keys().eq(pairs.keys()),
+            self.descriptors().iter().eq(signatures.actions.keys())
+                && signatures.actions.keys().eq(pairs.keys()),
             "action descriptors do not match"
         );
-        let actions = action_sigs
+        let actions = signatures
+            .actions
             .into_iter()
             .zip(pairs.into_values())
             .map(|((descriptor, signature), tachygrams)| action::Action {
@@ -639,7 +652,7 @@ impl Plan {
                 v_fee: fee,
             },
             fee_auth: cm_change,
-            binding_sig,
+            binding_sig: signatures.binding,
             memo: self.memo.clone(),
             stamp,
         }

@@ -280,14 +280,14 @@ fn fee_is_chosen_after_signing_up_to_the_max_and_applies_once() {
     )];
     let commitment = at_fixture_fee.commitment();
     let sighash = mock_sighash(commitment);
-    let signatures = (
-        at_fixture_fee
+    let signatures = bundle::Signatures {
+        actions: at_fixture_fee
             .actions
             .iter()
             .map(|action| (action.descriptor, action.signature))
-            .collect::<BTreeMap<_, _>>(),
-        at_fixture_fee.binding_sig,
-    );
+            .collect(),
+        binding: at_fixture_fee.binding_sig,
+    };
 
     let [without_fee, maximum_fee] = [0u64, 300].map(|amount| {
         let fee = value::Positive::try_from(amount).unwrap();

@@ -364,7 +364,7 @@ par Authorizing
             note over User: every planned descriptor (cv, rk) has exactly one signature
             note over User: bsk = Sum rcv_i + r
             note over User: binding_sig = Sign(bsk, sighash)
-            note over User: signatures (descriptor to signature map, binding_sig)
+            note over User: Signatures { actions: descriptor to signature map, binding }
         end
     end
 

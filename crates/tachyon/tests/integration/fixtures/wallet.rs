@@ -39,8 +39,8 @@ pub fn random_action<RNG: CryptoRng>(rng: &mut RNG) -> (action::Descriptor, acti
         WalletSim::new(shared_sk()).random_note(0),
     );
     let sighash = mock_sighash(bundle_plan.commitment().unwrap());
-    let (action_sigs, _) = bundle_plan.sign(rng, &sighash, &ask).unwrap();
-    action_sigs.into_iter().next().unwrap()
+    let signatures = bundle_plan.sign(rng, &sighash, &ask).unwrap();
+    signatures.actions.into_iter().next().unwrap()
 }
 
 pub fn output_plan<RNG: CryptoRng>(rng: &mut RNG, note: Note) -> action::Plan<effect::Output> {
