@@ -22,7 +22,7 @@ use alloc::{
 use core::error;
 
 use corez::io::{self, Read, Write};
-use derive_more::{Debug, Display, Eq as TotalEq, Error, PartialEq};
+use derive_more::{Debug, Display, Error};
 use proof::{
     App, output,
     transaction::{
@@ -54,23 +54,22 @@ use crate::{
     value, witness,
 };
 
-/// An empty stamp whose proof is carried by
-/// an aggregate whose [`Stamp::adjuncts`] lists the txid of this bundle's
-/// transaction.
-#[derive(Clone, Debug, PartialEq, TotalEq)]
-pub struct StrippedStamp;
-
 mod stamp_sealed {
     pub trait Sealed {}
-    impl<P: super::Proof> Sealed for super::Stamp<P> {}
-    impl Sealed for super::StrippedStamp {}
+    impl Sealed for super::Stamp<super::Compressed> {}
+    impl Sealed for () {}
 }
 
-/// Bundle states that carry a stamp: [`Stamp`] or [`StrippedStamp`].
+/// Consensus wire states of a bundle's stamp.
+///
+/// These are a [`Stamp`] with a [`Compressed`] proof, and `()` once stripped.
+/// A stripped bundle's proof is carried by an aggregate whose
+/// [`Stamp::adjuncts`] lists its transaction's txid. A [`Stamp`] with an
+/// [`Uncompressed`] proof is not a wire state.
 pub trait StampState: stamp_sealed::Sealed {
     /// A stamp's `hStampTachyon`. See [`blake2b::stamp_digest`].
     ///
-    /// A [`StrippedStamp`] hashes an empty input.
+    /// A stripped stamp hashes an empty input.
     fn stamp_digest(&self) -> [u8; 32];
 
     /// The `tachyonBundleState` wire byte for this state.
@@ -98,17 +97,17 @@ pub trait StampState: stamp_sealed::Sealed {
         Self: Sized;
 }
 
-impl StampState for StrippedStamp {
+impl StampState for () {
     fn stamp_digest(&self) -> [u8; 32] {
         *blake2b::STAMP_DIGEST_EMPTY
     }
 
     fn state_byte() -> StateByte {
-        StateByte::StrippedStamp
+        StateByte::Stripped
     }
 
     fn read<R: Read>(_reader: &mut R) -> io::Result<Self> {
-        Ok(Self)
+        Ok(())
     }
 
     fn write<W: Write>(&self, _writer: &mut W) -> io::Result<()> {
@@ -218,7 +217,7 @@ impl Proof for Compressed {
     }
 }
 
-impl<P: Proof> StampState for Stamp<P> {
+impl StampState for Stamp<Compressed> {
     fn stamp_digest(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
@@ -398,8 +397,8 @@ impl Plan {
 
     /// Prove a single [`Stamp`] for this plan.
     ///
-    /// Returns the stamp, a descriptor-keyed map of tachygram pairs,
-    /// the fee change, and the fee. Each pair has the smaller tachygram first.
+    /// Returns the stamp and a descriptor-keyed map of tachygram pairs. Each
+    /// pair has the smaller tachygram first.
     /// Successful construction does not guarantee that the stamp verifies.
     ///
     /// `spend_pcds` pairs with the planned spends by position. For each
@@ -451,8 +450,6 @@ impl Plan {
         (
             Stamp<Uncompressed>,
             BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
-            Tachygram,
-            value::Positive,
         ),
         ProveError,
     > {
@@ -622,8 +619,6 @@ impl Plan {
                 proof: Box::new(proof),
             },
             descriptors,
-            change,
-            self.fee,
         ))
     }
 }

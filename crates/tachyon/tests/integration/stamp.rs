@@ -217,6 +217,13 @@ fn plan_prove_lifts_a_spend_along_spans() {
         max_fee_note,
         value::Positive::ZERO,
     );
+    let fee_digest = fee::Descriptor {
+        cv_feemax: max_fee_note.cv_feemax(),
+        v_fee: value::Positive::ZERO,
+    }
+    .digest(Tachygram::from(
+        max_fee_note.fee_change(value::Positive::ZERO).commitment(),
+    ));
 
     for spans in [
         vec![pool.anchor_span(app, cm_height..=plan_height)],
@@ -229,7 +236,7 @@ fn plan_prove_lifts_a_spend_along_spans() {
             pool.anchor_span(app, middle..=plan_height),
         ],
     ] {
-        let (stamp, pairs, cm_change, v_fee) = plan
+        let (stamp, pairs) = plan
             .clone()
             .prove(
                 rng,
@@ -242,11 +249,7 @@ fn plan_prove_lifts_a_spend_along_spans() {
         let digests: Vec<ActionDigest> = pairs
             .iter()
             .map(|(desc, &pair)| desc.digest(pair))
-            .chain([fee::Descriptor {
-                cv_feemax: max_fee_note.cv_feemax(),
-                v_fee,
-            }
-            .digest(cm_change)])
+            .chain([fee_digest])
             .collect();
         assert_eq!(stamp.anchor, plan_anchor);
         assert!(stamp.verify_proof(rng, app, digests).unwrap());
@@ -269,17 +272,13 @@ fn plan_prove_lifts_a_spend_along_spans() {
         pool.anchor_span(app, cm_height..=cm_height),
         pool.anchor_span(app, plan_height..=plan_height),
     ];
-    let (forged, pairs, cm_change, v_fee) = plan
+    let (forged, pairs) = plan
         .prove(rng, app, &user.pak, vec![(secret, spendable, gapped)])
         .unwrap();
     let digests: Vec<ActionDigest> = pairs
         .iter()
         .map(|(desc, &pair)| desc.digest(pair))
-        .chain([fee::Descriptor {
-            cv_feemax: max_fee_note.cv_feemax(),
-            v_fee,
-        }
-        .digest(cm_change)])
+        .chain([fee_digest])
         .collect();
     assert!(!forged.verify_proof(rng, app, digests).unwrap());
 }
@@ -302,16 +301,16 @@ fn overlapping_stamps_cannot_aggregate() {
     let output_a = alice_bundle.stamp;
     let plan_b = output_plan(rng, alice_note);
     let max_fee_note = wallet.random_note(0);
-    let (output_b, desc_b, change_b, v_fee) = bundle::Plan::new(vec![], vec![plan_b], max_fee_note)
+    let (output_b, desc_b) = bundle::Plan::new(vec![], vec![plan_b], max_fee_note)
         .stamp_plan(anchor, value::Positive::ZERO)
         .prove(rng, app, &wallet.pak, vec![])
         .unwrap();
     let fees_b = BTreeMap::from([(
         fee::Descriptor {
             cv_feemax: max_fee_note.cv_feemax(),
-            v_fee,
+            v_fee: value::Positive::ZERO,
         },
-        change_b,
+        Tachygram::from(max_fee_note.fee_change(value::Positive::ZERO).commitment()),
     )]);
     let (_, spend_a) = spend(app);
     let note = PoolSim::shared_note(1000);
@@ -330,7 +329,7 @@ fn overlapping_stamps_cannot_aggregate() {
             &wallet.sk.derive_auth_private(),
         )
         .unwrap();
-    let proof = plan
+    let (stamp_b, pairs_b) = plan
         .stamp_plan(anchor, value::Positive::ZERO)
         .prove(
             rng,
@@ -339,7 +338,7 @@ fn overlapping_stamps_cannot_aggregate() {
             vec![(wallet.note_secret(app, note), spendable, vec![])],
         )
         .unwrap();
-    let spend_b = plan.assemble(signatures, proof);
+    let spend_b = plan.assemble(signatures, stamp_b, pairs_b, value::Positive::ZERO);
     let fixture_pairs = spend_a
         .actions
         .iter()
@@ -604,7 +603,7 @@ fn empty_lift_does_not_digest_invalid_coverage() {
         .clone()
         .lift(rng, app, &descriptors, &fees, vec![])
         .unwrap();
-    bundle.lift(rng, app, &[invalid.as_dyn()], vec![]).unwrap();
+    bundle.lift(rng, app, &[&invalid], vec![]).unwrap();
 }
 
 #[test]

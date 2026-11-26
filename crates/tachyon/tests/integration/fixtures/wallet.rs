@@ -39,8 +39,8 @@ pub fn random_action<RNG: CryptoRng>(rng: &mut RNG) -> (action::Descriptor, acti
         WalletSim::new(shared_sk()).random_note(0),
     );
     let sighash = mock_sighash(bundle_plan.commitment().unwrap());
-    let (action_sigs, _) = bundle_plan.sign(rng, &sighash, &ask).unwrap();
-    action_sigs.into_iter().next().unwrap()
+    let signatures = bundle_plan.sign(rng, &sighash, &ask).unwrap();
+    signatures.actions.into_iter().next().unwrap()
 }
 
 pub fn output_plan<RNG: CryptoRng>(rng: &mut RNG, note: Note) -> action::Plan<effect::Output> {
@@ -158,6 +158,25 @@ pub(crate) fn lifted(
     Bundle {
         stamp,
         ..bundle.clone()
+    }
+}
+
+pub(crate) fn compressed(
+    app: &App<'_>,
+    bundle: &Bundle<Stamp<stamp::Uncompressed>>,
+) -> Bundle<Stamp<stamp::Compressed>> {
+    static COMPRESSIONS: Proved<Stamp<stamp::Compressed>> = Proved::new("compressed_bundle");
+    let stamp = COMPRESSIONS.get(&stamp_key(bundle), |rng| {
+        bundle.stamp.clone().compress(rng, app).unwrap()
+    });
+    Bundle {
+        stamp,
+        actions: bundle.actions.clone(),
+        value_balance: bundle.value_balance,
+        fee: bundle.fee,
+        fee_auth: bundle.fee_auth,
+        binding_sig: bundle.binding_sig,
+        memo: bundle.memo.clone(),
     }
 }
 
@@ -378,11 +397,11 @@ impl WalletSim {
             let signatures = plan
                 .sign(rng, &sighash, &self.sk.derive_auth_private())
                 .unwrap();
-            let proof = plan
+            let (stamp, pairs) = plan
                 .stamp_plan(anchor, fee)
                 .prove(rng, app, &self.pak, spend_pcds)
                 .unwrap();
-            let bundle = plan.assemble(signatures, proof);
+            let bundle = plan.assemble(signatures, stamp, pairs, fee);
             (plan, bundle)
         })
     }
