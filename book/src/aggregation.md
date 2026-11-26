@@ -60,7 +60,7 @@ An innocent aggregate is a bundle with its own [max fee note](./fee.md#max-fee-n
 
 Tachygrams covered by a stamp must be distinct.
 [Bundle validation](./bundle.md#stamp-trailer) derives their union from the covered actions' pairs and covered bundles' fee changes, rejects repeated members, and checks its commitment.
-[`StampMerge`](./proof-tree.md#stamp-construction) proves the merged set polynomial is the product of its inputs, so a tachygram shared by two inputs is a repeated root.
+[`TransactionMerge`](./proof-tree.md#stamp-construction) proves the merged set polynomial is the product of its inputs, so a tachygram shared by two inputs is a repeated root.
 Validation recomputes `cTachygrams` from the derived union, so such a stamp fails verification.
 An honest aggregator never merges stamps whose tachygram sets overlap.
 
