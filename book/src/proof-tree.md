@@ -96,7 +96,7 @@ Verification always rebuilds `Pcd<Transaction>`.
 
 - **Wallet:** runs every step that uses the note's commitment or master key, from deriving nullifiers and binding delegated evidence to building, merging and lifting actions and applying the fee.
 - **Sync service:** uses pool history and shared per-epoch nullifiers to build summaries, route buckets, open evidence trees and return composed exclusion segments. The wallet gives it no note, `cm`, `psi` or `mk`.
-- **Aggregator:** aligns, merges and unmerges published stamps and proves an innocent aggregate's zero fee.
+- **Aggregator:** aligns, merges and unmerges full, uncompressed `Transaction` proofs and proves an innocent aggregate's zero fee.
 
 | step | wallet | sync service | aggregator |
 | ---- | ------ | ------------ | ---------- |
@@ -260,7 +260,7 @@ Bundle signatures omit the stamp, the fee and each action's tachygram pair, leav
 Fees apply after signing ([Dynamic Fee](./fee.md)). Signatures fix the maximum via the max fee commitment; the fee leaf fixes the fee and fee change. Producing a new fee leaf requires the max fee note's opening and a fee at or below the maximum for which the circuit has an assignment. Reusing an existing fee leaf does not require its opening.
 Building a new action leaf for a published action requires the action's entropy and note commitment. A delegate given all the spend witnesses and a valid spendable at a later epoch can re-prove that spend under the same value commitment and key with a new nullifier pair. The signing key enters no step. Spending still requires the action signature.
 
-An uncompressed stamp proof carries both set polynomials. The typed PCD pairs the proof with its header, but the stamp does not store that header. The receiver reconstructs it from the stamp's anchor and the bridge hash of its tachygram accumulator. Rule 2 binds the polynomials to the published bundles, whose digests determine the fee and output notes, each spend's master key and value, and the value commitment openings.
+An uncompressed stamp proof carries both set polynomials. A full aggregator stamp stores the typed PCD with its header. Wallet stamps and compressed publications omit that header: the receiver reconstructs it from the stamp's anchor and the bridge hash of its tachygram accumulator. To decompress a wallet publication, the aggregator rebuilds both polynomials from the covered bodies and supplies their coefficients to Ragu’s `decompress_with_polynomials`, which verifies the wallet proof, refuses coefficients that miss its commitments, and binds the header to the imported proof. Rule 2 binds the polynomials to the published bundles, whose digests determine the fee and output notes, each spend's master key and value, and the value commitment openings.
 
 ### What the stamp proof leaves to others
 
