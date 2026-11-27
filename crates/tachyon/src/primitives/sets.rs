@@ -4,9 +4,9 @@
 //!
 //! An accumulator $\sum_j c_j G_j$ weights host generators by polynomial
 //! coefficients without a blinding term. No discrete-log relation is known
-//! among the host generators, so at the slot limit of $2^{13}$ coefficients,
-//! each accumulator determines its polynomial and hence, for a [multiset],
-//! its fewer than $2^{13}$ members.
+//! among the host generators. At wallet rank $r$, these wrappers hold at most
+//! $2^r$ coefficients. Each accumulator determines its polynomial and hence,
+//! for a [multiset], its fewer than $2^r$ members.
 //! The wrappers accept arbitrary polynomials and points.
 
 use alloc::vec;

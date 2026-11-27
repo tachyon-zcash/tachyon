@@ -49,7 +49,7 @@ use crate::{
     keys::{ProofAuthorizingKey, private},
     pasta::{EpAffine, EqAffine, Fp},
     primitives::{ActionDigest, ActionSetCommit, Anchor, Tachygram, TachygramSetCommit},
-    serialization::{read_compactsize, write_compactsize},
+    serialization::{compactsize::CompactSize, read_compactsize, write_compactsize},
     stamp::proof::{delegation, pool, spend, spendable},
     value, witness,
 };
@@ -291,7 +291,12 @@ impl<P: Proof> Stamp<P> {
         };
 
         let proof = {
-            let proof_len = usize::try_from(read_compactsize(&mut reader)?)
+            // A full wallet frame can exceed the consensus count limit. Its
+            // length still needs a canonical prefix and the proof-type bound.
+            let prefix = CompactSize::read(&mut reader)?
+                .enforce_canon()
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            let proof_len = usize::try_from(prefix)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             if proof_len > P::encoded_len() {
                 return Err(io::Error::new(
