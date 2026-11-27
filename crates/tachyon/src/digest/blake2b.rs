@@ -180,7 +180,7 @@ pub fn stamp_proof_digest(anchor: [u8; 32], tachygram_set: [u8; 32], proof: &[u8
     hasher_256(STAMP_PROOF_PERSONALIZATION, |state| {
         state.update(&anchor);
         state.update(&tachygram_set);
-        // only variable-length component
+        // the proof type's encoded length, so no length is hashed
         state.update(proof);
     })
 }

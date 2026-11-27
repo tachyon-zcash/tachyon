@@ -874,8 +874,9 @@ fn bundles_round_trip_at_action_count_limits() {
         )
         .unwrap();
     let (descriptor, signature) = random_action(rng);
-    assert_eq!((WalletRank::num_coeffs() - 2) / 2, 4095);
-    for n in [0, 4095] {
+    let most = (WalletRank::num_coeffs() - 2) / 2;
+    assert_eq!(most, 8191);
+    for n in [0, most] {
         // Read enforces wire shape and uniqueness, not signature validity or
         // descriptor multiplicity; those belong to later verification.
         let bundle = Bundle {
@@ -1095,12 +1096,7 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
     assert!(decoded.is_aggregate());
 
     let proof_len = alice.stamp.proof.to_bytes().unwrap().len();
-    let mut proof_prefix = Vec::new();
-    CompactSize::try_from(proof_len)
-        .unwrap()
-        .write(&mut proof_prefix)
-        .unwrap();
-    let list_end = buf.len() - proof_len - proof_prefix.len();
+    let list_end = buf.len() - proof_len;
     let list = list_end - 64..list_end;
     assert_eq!(&buf[list.clone()], [low, high].concat());
     for edited_list in [[high, low].concat(), [low, low].concat()] {
@@ -1115,7 +1111,7 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
         }
     }
 
-    let count_at = empty.len() - proof_len - proof_prefix.len() - 1;
+    let count_at = empty.len() - proof_len - 1;
     assert_eq!(empty[count_at], 0);
     let most = WalletRank::num_coeffs() - 2 - 2 * alice.actions.len();
     for n_adjuncts in [most, most + 1] {

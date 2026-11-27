@@ -119,7 +119,9 @@ mod sealed {
 
 /// The Ragu proof a [`Stamp`] carries: [`Uncompressed`] or [`Compressed`].
 pub trait Proof: sealed::Sealed {
-    /// The proof-encoding transport bound for this application.
+    /// The exact proof-encoding length that [`Stamp::read`] takes and
+    /// [`Stamp::write`] requires. Consensus fixes the proof state at every
+    /// point, so the wire carries no length.
     fn encoded_len() -> usize;
 
     /// The proof's Ragu encoding.
@@ -245,9 +247,9 @@ impl<P: Proof> StampState for Stamp<P> {
 
 impl<P: Proof> Stamp<P> {
     /// Read the stamp trailer from the consensus wire format.
-    /// The adjunct list and the proof blob each have a
-    /// compactSize prefix. The proof is bounded by the proof type's encoded
-    /// length.
+    /// The adjunct list has a compactSize prefix. The proof has no prefix:
+    /// consensus fixes the proof state, compressed or full, at every point, so
+    /// the reader's proof type gives the encoded length.
     ///
     /// # Errors
     ///
@@ -286,15 +288,7 @@ impl<P: Proof> Stamp<P> {
         };
 
         let proof = {
-            let proof_len = usize::try_from(read_compactsize(&mut reader)?)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            if proof_len > P::encoded_len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "proof size exceeds transport bound",
-                ));
-            }
-            let mut bytes = vec![0u8; proof_len];
+            let mut bytes = vec![0u8; P::encoded_len()];
             reader.read_exact(&mut bytes)?;
             P::from_bytes(&bytes)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?
@@ -309,11 +303,14 @@ impl<P: Proof> Stamp<P> {
     }
 
     /// Write the stamp trailer to the consensus wire format. The adjunct list
-    /// and the proof blob each have a compactSize prefix.
+    /// has a compactSize prefix. The proof has no prefix, because consensus
+    /// fixes the proof state at every point, and is written at the proof
+    /// type's encoded length.
     ///
     /// # Errors
     ///
-    /// Returns an error if writing fails or the proof has no encoding.
+    /// Returns an error if writing fails or the proof has no encoding at the
+    /// proof type's encoded length.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.anchor.write(&mut writer)?;
         self.tachygram_set.write(&mut writer)?;
@@ -330,15 +327,12 @@ impl<P: Proof> Stamp<P> {
             .proof
             .to_bytes()
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        write_compactsize(
-            &mut writer,
-            u64::try_from(proof.len()).map_err(|_err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "proof encoding length exceeds u64",
-                )
-            })?,
-        )?;
+        if proof.len() != P::encoded_len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected proof length",
+            ));
+        }
         writer.write_all(&proof)
     }
 }

@@ -4,9 +4,9 @@
 //!
 //! An accumulator $\sum_j c_j G_j$ weights host generators by polynomial
 //! coefficients without a blinding term. No discrete-log relation is known
-//! among the host generators, so at the slot limit of $2^{13}$ coefficients,
+//! among the host generators, so at the slot limit of $2^{14}$ coefficients,
 //! each accumulator determines its polynomial and hence, for a [multiset],
-//! its fewer than $2^{13}$ members.
+//! its fewer than $2^{14}$ members.
 //! The wrappers accept arbitrary polynomials and points.
 
 use core::iter;

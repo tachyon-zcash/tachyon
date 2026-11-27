@@ -14,8 +14,7 @@ use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rand_core::CryptoRng;
 use zcash_tachyon::{
-    ActionDigest, ActionSetPoly, BlockHeight, CompactSize, Stamp, Tachygram, TachygramSetPoly,
-    action, bundle,
+    ActionDigest, ActionSetPoly, BlockHeight, Stamp, Tachygram, TachygramSetPoly, action, bundle,
     entropy::ActionEntropy,
     fee,
     stamp::{
@@ -472,58 +471,28 @@ fn rerandomized_stamps_still_verify() {
 }
 
 #[test]
-fn read_rejects_wrong_proof_size() {
+fn full_wallet_stamp_has_a_fixed_trailer() {
     let app = &application();
-    let rng = &mut StdRng::seed_from_u64(0);
     let (_, alice) = alice(app);
     let stamp = alice.stamp;
-    let compressed_size = <stamp::Compressed as stamp::Proof>::encoded_len();
-    let uncompressed_size = <stamp::Uncompressed as stamp::Proof>::encoded_len();
-
-    {
-        let proof = stamp.proof.to_bytes().unwrap();
-        let mut bytes = Vec::new();
-        stamp.write(&mut bytes).unwrap();
-        let mut prefix = Vec::new();
-        CompactSize::try_from(proof.len())
-            .unwrap()
-            .write(&mut prefix)
-            .unwrap();
-        bytes.truncate(bytes.len() - proof.len() - prefix.len());
-        CompactSize::try_from(compressed_size)
-            .unwrap()
-            .write(&mut bytes)
-            .unwrap();
-        bytes.extend_from_slice(&proof);
-        let mut reader = bytes.as_slice();
-        let err = Stamp::<stamp::Uncompressed>::read(&mut reader).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(reader.len(), proof.len() - compressed_size);
-    }
-
-    let compressed = stamp
-        .rerandomize(rng, app)
-        .unwrap()
-        .compress(rng, app)
-        .unwrap();
-    {
-        let proof = compressed.proof.to_bytes().unwrap();
-        let mut bytes = Vec::new();
-        compressed.write(&mut bytes).unwrap();
-        let mut prefix = Vec::new();
-        CompactSize::try_from(proof.len())
-            .unwrap()
-            .write(&mut prefix)
-            .unwrap();
-        bytes.truncate(bytes.len() - proof.len() - prefix.len());
-        CompactSize::try_from(uncompressed_size)
-            .unwrap()
-            .write(&mut bytes)
-            .unwrap();
-        let err = Stamp::<stamp::Compressed>::read(&*bytes).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(err.to_string(), "proof size exceeds transport bound");
-    }
+    let mut bytes = Vec::new();
+    stamp.write(&mut bytes).unwrap();
+    let frame = stamp.proof.to_bytes().unwrap();
+    assert_eq!(
+        frame.len(),
+        <stamp::Uncompressed as stamp::Proof>::encoded_len()
+    );
+    // The anchor, the tachygram set commitment and an empty adjunct list
+    // precede the proof frame, which has no length prefix.
+    assert_eq!(bytes.len(), 32 + 32 + 1 + frame.len());
+    assert!(bytes.ends_with(&frame));
+    bytes.pop();
+    assert_eq!(
+        Stamp::<stamp::Uncompressed>::read(bytes.as_slice())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[test]

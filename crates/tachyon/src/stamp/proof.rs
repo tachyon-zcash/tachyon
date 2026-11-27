@@ -76,8 +76,8 @@
 //!
 //! Two distinct polynomials fixed before $\zeta$ agree there only at a root
 //! of their difference. A product of
-//! two slots has degree below $2^{14}$, so one attempt at a false identity of
-//! this degree passes with probability below $2^{14}/p$. These bounds add
+//! two slots has degree below $2^{15}$, so one attempt at a false identity of
+//! this degree passes with probability below $2^{15}/p$. These bounds add
 //! across tree steps and prover attempts.
 //!
 //! Opening at any other point evaluates the committed polynomial there, so a
