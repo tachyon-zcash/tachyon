@@ -143,8 +143,9 @@ pub trait Proof: sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if the proof system fails. A disproved
-    /// proof is reported as `Ok(false)`, not an error.
+    /// A commitment mismatch or a negative verification result gives
+    /// `Ok(false)`. Ragu errors propagate, including an invalid witness
+    /// encountered while compressing an uncompressed proof for verification.
     fn verify<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
@@ -178,11 +179,7 @@ impl Proof for Uncompressed {
         if action_slot != EqAffine::from(header.0) || tachygram_slot != EqAffine::from(header.1) {
             return Ok(false);
         }
-        let compressed = match app.compress(&pcd, rng) {
-            Ok(compressed) => compressed,
-            Err(ragu::Error::InvalidWitness(_)) => return Ok(false),
-            Err(error) => return Err(error),
-        };
+        let compressed = app.compress(&pcd, rng)?;
         app.verify_compressed(&compressed)
     }
 }
@@ -1251,8 +1248,8 @@ impl<P: Proof> Stamp<P> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if the proof system fails. A disproved
-    /// proof is reported as `Ok(false)`, not an error.
+    /// Returns [`ragu::Error`] if compression or verification fails.
+    /// See [`Proof::verify`] for when verification returns `Ok(false)`.
     pub fn verify_proof<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
