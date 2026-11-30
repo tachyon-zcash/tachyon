@@ -72,8 +72,7 @@ where
 
 A Tachyon bundle collects actions with authorization data:
 
-- `actions` - the effecting action descriptors `(cv, rk)`
-- `action_auth` - one `(signature, tachygram pair)` tuple per action, in the same order
+- `actions` - the bundle's actions in wire order; each carries its descriptor `(cv, rk)`, signature, and tachygram pair
 - `value_balance` - integer net pool effect, with the max fee note counted as an output
 - `cv_feemax` - the [max fee note](./fee.md)'s value commitment
 - `fee` - the fee chosen at or below the signed maximum
@@ -163,9 +162,11 @@ end
 
 ## Lifecycle
 
+`bundle::Plan::new` panics if a descriptor repeats among the planned spends and outputs.
+
 Signing a `bundle::Plan` returns a descriptor-keyed action signature map and the binding signature. Independently, `stamp::Plan::prove` returns the proof stamp, a descriptor-keyed map of tachygram pairs, the change commitment, and the chosen fee.
 
-`bundle::Plan::assemble(signatures, proof)` combines their outputs with the plan. It requires the plan, pair map, and signature map to have identical descriptor keys and panics if they differ. It joins both maps in descriptor order into `actions` and `action_auth` and attaches the fee, change, and stamp. This checks keys, not pair values or proof validity. Signing and proving may run in either order or concurrently.
+`bundle::Plan::assemble(signatures, proof)` combines their outputs with the plan. It requires the plan, pair map, and signature map to have identical descriptor keys and panics if they differ. It joins both maps in descriptor order into `actions` and attaches the fee, change, and stamp. This checks keys, not pair values or proof validity. Signing and proving may run in either order or concurrently.
 
 Users create transactions containing their individual actions and individual stamp, known as **autonomes**. These are broadcast to the p2p network. Before block inclusion, aggregators strip and merge stamps from selected transactions, producing **aggregates** (transactions carrying merged stamps) and **adjuncts** (transactions stripped of their stamp).
 
@@ -207,7 +208,7 @@ The prover writes each pair smaller tachygram first, so the order reveals neithe
 
 The memo is effecting data, so the transaction sighash covers it and `auth_digest` does not. A relayer rewrites `auth_digest` while aggregating, so a memo held there could be stripped while the block still committed to the same transaction.
 
-`nMemoTachyon` is public, and `0` reveals that no payload is present. The field is variable-length because Tachyon has no per-action ciphertext to hide a memo inside: an action is `(cv, rk)`, 64 bytes. The payload is also bimodal, carrying key-exchange ciphertexts on first contact and ordinary memo text otherwise, at sizes differing by more than an order of magnitude. A fixed field would have to be sized for the first-contact case and charged on every transaction.
+`nMemoTachyon` is public, and `0` reveals that no payload is present. The field is variable-length because Tachyon has no per-action ciphertext to hide a memo inside: an action descriptor is `(cv, rk)`, 64 bytes. The payload is also bimodal, carrying key-exchange ciphertexts on first contact and ordinary memo text otherwise, at sizes differing by more than an order of magnitude. A fixed field would have to be sized for the first-contact case and charged on every transaction.
 
 ### Stamp trailer {#stamp-trailer}
 
