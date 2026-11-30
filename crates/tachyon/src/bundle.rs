@@ -837,8 +837,8 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if the proof system fails. A disproved
-    /// proof is reported as `Ok(false)`, not an error.
+    /// Returns [`ragu::Error`] if compression or verification fails. A
+    /// commitment mismatch or a negative verification result gives `Ok(false)`.
     pub fn verify_proof<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
