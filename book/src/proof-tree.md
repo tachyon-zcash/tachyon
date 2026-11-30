@@ -425,7 +425,9 @@ Every `Transaction`-emitting step writes its tachygram-set bridge hash to `tachy
 
 ## Rerandomization at trust boundaries
 
-Before a wallet broadcasts an autonome or an aggregator releases an aggregate, it rerandomizes the stamp proof for the same header, using fresh, unpredictable randomness and the release's shared bootstrap proof. Rerandomization precedes compression. A party verifies a received stamp before extending it.
+Rerandomizing is a separate step that the stamp's holder takes; proving, lifting, merging, unmerging and compressing leave the proof as it is. A wallet rerandomizes an autonome before compressing and broadcasting it, and an aggregator rerandomizes an aggregate before compressing and publishing it. A party that hands a stamp with its full (uncompressed) proof to anyone else rerandomizes it first. A full proof that was not rerandomized shows the header of each proof its last step consumed, which steps made those proofs, and commitments and challenges (random values derived from the input proofs) that a reader holding those proofs can recompute to match it to them, which reveals how the stamp was built. An action proof's header is its anchor, a transaction proof's is its tachygram set's bridge hash and its anchor, and a span proof's is its start anchor and end anchor. Rerandomizing removes those headers, and Ragu intends, without a proof, that the rerandomized proof can no longer be matched to the proofs it consumed. Once such a proof is compressed it no longer shows those headers in the clear, but it still reveals which step produced it (for example a merge or a lift) and carries challenges that link it to the proofs that step consumed, such as a stamp the reader saw before it was merged or lifted. Either way the proof verifies like any other, so nothing catches a missed rerandomization; only privacy is lost.
+
+A party verifies a received stamp before extending it.
 
 ## Simple transaction
 

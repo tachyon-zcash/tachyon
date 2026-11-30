@@ -161,6 +161,27 @@ pub(crate) fn lifted(
     }
 }
 
+pub(crate) fn compressed(
+    app: &App<'_>,
+    bundle: &Bundle<Stamp<stamp::Uncompressed>>,
+) -> Bundle<Stamp<stamp::Compressed>> {
+    static COMPRESSIONS: Proved<Bundle<Stamp<stamp::Compressed>>> =
+        Proved::new("compressed_bundle");
+    let mut key = Vec::new();
+    bundle.write(&mut key).unwrap();
+    COMPRESSIONS.get(&key, |rng| {
+        bundle.clone().with_stamp(
+            bundle
+                .stamp
+                .clone()
+                .rerandomize(rng, app)
+                .unwrap()
+                .compress(rng, app)
+                .unwrap(),
+        )
+    })
+}
+
 pub(crate) fn spend_max_fee_note() -> Note {
     WalletSim::new(shared_sk()).labelled_note("spend fee", 0)
 }

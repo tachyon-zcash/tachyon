@@ -36,8 +36,8 @@ use crate::fixtures::{
     mock_sighash, mock_txid,
     pool::PoolSim,
     wallet::{
-        WalletSim, alice, entry_spends, merged, output_plan, random_action, shared_sk, spend,
-        zero_action,
+        WalletSim, alice, compressed, entry_spends, lifted, merged, output_plan, random_action,
+        shared_sk, spend, zero_action,
     },
 };
 
@@ -526,15 +526,14 @@ fn stamped_bundle_round_trips() {
     decoded
         .verify(rng, app, &mock_sighash(decoded.commitment()), &[])
         .unwrap();
-    let compressed = Bundle {
-        stamp: stamped.stamp.compress(rng, app).unwrap(),
-        actions: stamped.actions,
-        fee: stamped.fee,
-        fee_auth: stamped.fee_auth,
-        value_balance: stamped.value_balance,
-        binding_sig: stamped.binding_sig,
-        memo: stamped.memo,
-    };
+    let stamp = stamped
+        .stamp
+        .clone()
+        .rerandomize(rng, app)
+        .unwrap()
+        .compress(rng, app)
+        .unwrap();
+    let compressed = stamped.with_stamp(stamp);
     let mut bytes = Vec::new();
     compressed.write(&mut bytes).unwrap();
     let mut erased_buf = Vec::new();
@@ -558,6 +557,36 @@ fn stamped_bundle_round_trips() {
         block.verify(rng, app, &sighash, &[]),
         Err(VerificationError::Disproved)
     );
+}
+
+#[test]
+fn compressed_transactions_bind_the_covered_body() {
+    let app = &application();
+    let rng = &mut StdRng::seed_from_u64(0);
+    let (_, output) = alice(app);
+    let (_, fee_only) = zero_action(app, output.stamp.anchor);
+    let lifted_output = lifted(
+        app,
+        &output,
+        PoolSim::shared(),
+        BlockHeight(1)..=BlockHeight(2),
+    );
+    for (signed, foreign) in [(&lifted_output, &fee_only), (&fee_only, &lifted_output)] {
+        let sighash = mock_sighash(signed.commitment());
+        let mut bytes = Vec::new();
+        compressed(app, signed).write(&mut bytes).unwrap();
+        let mut decoded = Bundle::<Stamp<stamp::Compressed>>::read(bytes.as_slice()).unwrap();
+        let (digests, tachygrams) = decoded.verify_covered(&[]).unwrap();
+        assert_eq!(decoded.verify(rng, app, &sighash, &[]).unwrap(), tachygrams);
+
+        for index in 0..digests.len() {
+            let mut substituted = digests.clone();
+            substituted[index] = foreign.fee.digest(foreign.fee_auth);
+            assert!(!decoded.verify_proof(rng, app, &substituted).unwrap());
+        }
+        decoded.stamp.tachygram_set = foreign.stamp.tachygram_set;
+        assert!(!decoded.verify_proof(rng, app, &digests).unwrap());
+    }
 }
 
 #[test]
@@ -885,15 +914,7 @@ fn bundles_round_trip_at_action_count_limits() {
             decoded.write(&mut round_trip).unwrap();
             assert_eq!(round_trip, bytes);
         }
-        let proof_bundle = Bundle {
-            value_balance: bundle.value_balance,
-            actions: bundle.actions,
-            fee: bundle.fee,
-            fee_auth: bundle.fee_auth,
-            binding_sig: bundle.binding_sig,
-            memo: bundle.memo,
-            stamp: stamped.stamp.clone(),
-        };
+        let proof_bundle = bundle.with_stamp(stamped.stamp.clone());
         bytes.clear();
         proof_bundle.write(&mut bytes).unwrap();
         let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
@@ -1126,15 +1147,14 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
     assert_eq!(overcap_error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(overcap_error.to_string(), "too many adjuncts");
     let rng = &mut StdRng::seed_from_u64(0);
-    let compressed = Bundle {
-        stamp: oversized.stamp.compress(rng, app).unwrap(),
-        actions: oversized.actions,
-        value_balance: oversized.value_balance,
-        fee: oversized.fee,
-        fee_auth: oversized.fee_auth,
-        binding_sig: oversized.binding_sig,
-        memo: oversized.memo,
-    };
+    let stamp = oversized
+        .stamp
+        .clone()
+        .rerandomize(rng, app)
+        .unwrap()
+        .compress(rng, app)
+        .unwrap();
+    let compressed = oversized.with_stamp(stamp);
     complete.clear();
     compressed.write(&mut complete).unwrap();
     let compressed_error = TachyonBundle::read(&*complete).unwrap_err();
@@ -1521,7 +1541,12 @@ fn bundle_lift_over_an_aggregate() {
     lifted.write(&mut bytes).unwrap();
     let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
     assert!(decoded.verify_proof(rng, app, &digests).unwrap());
-    let compressed = decoded.stamp.compress(rng, app).unwrap();
+    let compressed = decoded
+        .stamp
+        .rerandomize(rng, app)
+        .unwrap()
+        .compress(rng, app)
+        .unwrap();
     bytes.clear();
     compressed.write(&mut bytes).unwrap();
     let decoded_stamp = Stamp::<stamp::Compressed>::read(&*bytes).unwrap();
