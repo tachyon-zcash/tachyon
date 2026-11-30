@@ -127,12 +127,14 @@ Pros:
 Cons:
 
 1. UX nightmare: every new note requires user involvement (freshly samples then
-   sends OOB).
+   sends $\cm_f$ to the sender off-chain), whereas the
+   [payment protocol](./revisit.md#payment) needs no per-note recipient
+   involvement once the sender holds an address.
 2. Fully proven by the user: proving the derivations of all nullifiers is the
    responsibility of the user.
    
 Among the two disadvantages, the interactive UX is the hairy one. Naturally, a
-user can preload a sequence of future $\{\cm_f\}$ to the sender out-of-band.
+user can preload a sequence of future $\{\cm_f\}$ to the sender off-chain.
 However, this would increase the state management overhead since the wallet
 needs to track all previously issued but yet unused $\cm_f$ to reject incoming
 notes of unknown/repeated $\psi=\cm_f$.
