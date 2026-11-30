@@ -79,7 +79,7 @@ A Tachyon bundle collects actions with authorization data:
 - `cm_change` - the fee change note commitment
 - `binding_sig` - signature over the transaction sighash (same digest as action sigs)
 - `memo` - opaque recipient-directed payload, empty when absent
-- `stamp` - anchor, tachygram set commitment, adjunct txids, and stamp proof; stripping replaces these with the fieldless `StrippedStamp`
+- `stamp` - anchor, tachygram set commitment, adjunct txids, and stamp proof; stripping replaces these with `()`
 
 ```mermaid
 ---
@@ -164,7 +164,7 @@ end
 
 `bundle::Plan::new` panics if a descriptor repeats among the planned spends and outputs.
 
-Signing a `bundle::Plan` returns a descriptor-keyed action signature map and the binding signature. Independently, `stamp::Plan::prove` returns the proof stamp, a descriptor-keyed map of tachygram pairs, the change commitment, and the chosen fee.
+Signing a `bundle::Plan` returns a descriptor-keyed action signature map and the binding signature. Independently, `stamp::Plan::prove` returns the stamp, a descriptor-keyed map of tachygram pairs, the change commitment, and the chosen fee.
 
 `bundle::Plan::assemble(signatures, proof)` combines their outputs with the plan. It requires the plan, pair map, and signature map to have identical descriptor keys and panics if they differ. It joins both maps in descriptor order into `actions` and attaches the fee, change, and stamp. This checks keys, not pair values or proof validity. Signing and proving may run in either order or concurrently.
 
@@ -179,8 +179,8 @@ The first byte `tachyonBundleState` selects one of three bundle states:
 | value | state | bundle contents |
 | --- | --- | --- |
 | `0b0000_0000` | non-tachyon | no bundle |
-| `0b0000_0001` | stamped (`ProofStamp`) | bundle with tachygrams, fee, fee change, anchor, tachygram set commitment, adjunct txids, proof |
-| `0b0000_0010` | stripped (`StrippedStamp`) | bundle with tachygrams, fee and fee change |
+| `0b0000_0001` | stamped (`Stamp`) | bundle with tachygrams, fee, fee change, anchor, tachygram set commitment, adjunct txids, proof |
+| `0b0000_0010` | stripped (`()`) | bundle with tachygrams, fee and fee change |
 
 ### Bundle body {#bundle-body}
 
@@ -231,7 +231,7 @@ A spend publishes its present and next nullifier; an output publishes its note c
 
 `vAdjunctsTachyon` lists the txid of every other transaction whose bundle the stamp proof covers. Those transactions are still stamped in the mempool and stripped in a block. The carrying bundle is never listed. Parsing rejects a list that is not strictly ascending by bytewise comparison, which also rejects a repeated txid. The list is a set, and one wire order lets a stamp read from the wire digest the same as the bytes received.
 
-Every listed transaction's bundle holds at least its fee change in the tachygram union. A standalone stamp reader rejects $\mathsf{nAdjunctsTachyon} + 1 > 8191$ before reading the list. After reading the whole trailer, a proof-stamped bundle reader also rejects $2 \cdot \mathsf{nActionsTachyon} + \mathsf{nAdjunctsTachyon} + 1 > 8191$, because such a bundle can never verify.
+Every listed transaction's bundle holds at least its fee change in the tachygram union. A standalone stamp reader rejects $\mathsf{nAdjunctsTachyon} + 1 > 8191$ before reading the list. After reading the whole trailer, a stamped bundle reader also rejects $2 \cdot \mathsf{nActionsTachyon} + \mathsf{nAdjunctsTachyon} + 1 > 8191$, because such a bundle can never verify.
 
 Neither the stamp proof nor a signature binds the list. It enters [$\mathsf{hStampTachyon}$](./transaction-identifiers.md) directly, followed by the proof digest. Merging lists the txid of the one transaction the absorbed stamp covers without listing, and unmerging removes the divisor's. See [Aggregation → Adjunct list](./aggregation.md#adjunct-list).
 

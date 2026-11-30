@@ -3,10 +3,10 @@
 //! A bundle is parameterized by stamp state `S: StampState`.
 //! Its body is constant through stamp transformations; only the stamp changes.
 //!
-//! - `Bundle<ProofStamp<P>>`: bundle with a proof stamp, listing the txids of
-//!   the other transactions whose bundles it covers
-//! - `Bundle<StrippedStamp>`: proof stamp removed, covered by an aggregate that
-//!   lists this bundle's txid
+//! - `Bundle<Stamp<P>>`: bundle with a stamp, listing the txids of the other
+//!   transactions whose bundles it covers
+//! - `Bundle<()>`: stamp removed, covered by an aggregate that lists this
+//!   bundle's txid
 //! - [`TachyonBundle`]: enum of the on-wire forms for block items
 //!
 //! # Consensus wire format
@@ -16,7 +16,7 @@
 //! | value         | state         | bundle contents                       |
 //! | ------------- | ------------- | ------------------------------------- |
 //! | `0b0000_0000` | non-tachyon   | no bundle                             |
-//! | `0b0000_0001` | proof stamp   | bundle with anchor, tachygrams, proof |
+//! | `0b0000_0001` | stamped       | bundle with anchor, tachygrams, proof |
 //! | `0b0000_0010` | stripped      | bundle with tachygrams and no proof   |
 //! | `...`         | *reserved*    | *n/a*                                 |
 //!
@@ -67,9 +67,9 @@
 //! it carries key-exchange ciphertexts on first contact and ordinary memo text
 //! otherwise, sizes that differ by more than an order of magnitude.
 //!
-//! ### Proof stamp
+//! ### Stamp
 //!
-//! When `tachyonBundleState == 1`, the bundle carries a proof stamp.
+//! When `tachyonBundleState == 1`, the bundle carries a stamp.
 //!
 //! | Name                    | Format                   | Description                                |
 //! | ----------------------- | ------------------------ | ------------------------------------------ |
@@ -92,7 +92,7 @@
 //!
 //! In this crate, a stamped block item, [`TachyonBundle`], carries a
 //! [`Compressed`](stamp::Compressed) proof in `proofTachyon`.
-//! `Bundle<ProofStamp<Uncompressed>>` uses the same `0x01` layout.
+//! `Bundle<Stamp<Uncompressed>>` uses the same `0x01` layout.
 //!
 //! ## Stripped stamp
 //!
@@ -127,7 +127,7 @@ use crate::{
     primitives::{Anchor, effect},
     reddsa, serialization,
     stamp::{
-        self, ProofStamp, StampState, StrippedStamp,
+        self, Stamp, StampState,
         proof::{App, pool},
     },
     value,
@@ -140,10 +140,10 @@ use crate::{
 pub enum StateByte {
     /// No bundle.
     NoBundle = 0b0000_0000u8,
-    /// Bundle with a [`ProofStamp`].
-    ProofStamp = 0b0000_0001u8,
-    /// Bundle with a [`StrippedStamp`].
-    StrippedStamp = 0b0000_0010u8,
+    /// Bundle with a [`Stamp`].
+    Stamped = 0b0000_0001u8,
+    /// Bundle whose stamp was stripped.
+    Stripped = 0b0000_0010u8,
 }
 
 impl From<StateByte> for u8 {
@@ -159,8 +159,8 @@ impl StateByte {
         reader.read_exact(&mut byte)?;
         match u8::from_le_bytes(byte) {
             0b0000_0000u8 => Ok(Self::NoBundle),
-            0b0000_0001u8 => Ok(Self::ProofStamp),
-            0b0000_0010u8 => Ok(Self::StrippedStamp),
+            0b0000_0001u8 => Ok(Self::Stamped),
+            0b0000_0010u8 => Ok(Self::Stripped),
             _other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid bundle state",
@@ -612,12 +612,12 @@ impl Plan {
         &self,
         (action_sigs, binding_sig): (BTreeMap<action::Descriptor, action::Signature>, Signature),
         (stamp, pairs, cm_change, fee): (
-            ProofStamp<stamp::Uncompressed>,
+            Stamp<stamp::Uncompressed>,
             BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
             Tachygram,
             value::Positive,
         ),
-    ) -> Bundle<ProofStamp<stamp::Uncompressed>> {
+    ) -> Bundle<Stamp<stamp::Uncompressed>> {
         assert!(
             self.descriptors().iter().eq(action_sigs.keys()) && action_sigs.keys().eq(pairs.keys()),
             "action descriptors do not match"
@@ -646,7 +646,7 @@ impl Plan {
     }
 }
 
-impl Bundle<ProofStamp<stamp::Uncompressed>> {
+impl Bundle<Stamp<stamp::Uncompressed>> {
     /// Advance the stamp's anchor along `spans`. The first span must contain
     /// the stamp's anchor, and each later span must contain the previous span's
     /// `anchor_end`. A span contains an anchor if the anchor is its
@@ -693,15 +693,15 @@ impl Bundle<ProofStamp<stamp::Uncompressed>> {
     }
 }
 
-impl<P: stamp::Proof> Bundle<ProofStamp<P>> {
-    /// Read a proof-stamped bundle, including the combined coverage bound.
+impl<P: stamp::Proof> Bundle<Stamp<P>> {
+    /// Read a stamped bundle, including the combined coverage bound.
     ///
     /// # Errors
     ///
     /// Returns an error for invalid encodings, a wrong state byte, or too many
     /// actions and adjuncts for one tachygram set polynomial.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        if StateByte::read(&mut reader)? != StateByte::ProofStamp {
+        if StateByte::read(&mut reader)? != StateByte::Stamped {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unexpected tachyonBundleState",
@@ -728,7 +728,7 @@ impl<P: stamp::Proof> Bundle<ProofStamp<P>> {
     /// block lists. Stripping writes nothing, and the stripped bundle's bytes
     /// depend on nothing outside it.
     #[must_use]
-    pub fn strip(self) -> Bundle<StrippedStamp> {
+    pub fn strip(self) -> Bundle<()> {
         Bundle {
             actions: self.actions,
             value_balance: self.value_balance,
@@ -736,7 +736,7 @@ impl<P: stamp::Proof> Bundle<ProofStamp<P>> {
             fee_auth: self.fee_auth,
             binding_sig: self.binding_sig,
             memo: self.memo,
-            stamp: StrippedStamp,
+            stamp: (),
         }
     }
 
@@ -772,7 +772,7 @@ impl<P: stamp::Proof> Bundle<ProofStamp<P>> {
     /// `rk`.
     pub fn verify_covered(
         &self,
-        adjuncts: &[&Bundle<StrippedStamp>],
+        adjuncts: &[&Bundle<()>],
     ) -> Result<(Vec<ActionDigest>, TachygramSetCommit), VerifyCoverageError> {
         let n_actions =
             self.actions.len() + adjuncts.iter().map(|&adj| adj.actions.len()).sum::<usize>();
@@ -858,7 +858,7 @@ impl<P: stamp::Proof> Bundle<ProofStamp<P>> {
     /// - Proof is correct
     ///
     /// The adjuncts are the stripped bundles the stamp's
-    /// [`adjuncts`](ProofStamp::adjuncts) lists, looked up by txid. This method
+    /// [`adjuncts`](Stamp::adjuncts) lists, looked up by txid. This method
     /// does not read the list.
     ///
     /// If you need more control, call each verify method directly.
@@ -877,7 +877,7 @@ impl<P: stamp::Proof> Bundle<ProofStamp<P>> {
         rng: &mut RNG,
         app: &App<'_>,
         sighash: &[u8; 32],
-        adjuncts: &[&Bundle<StrippedStamp>],
+        adjuncts: &[&Bundle<()>],
     ) -> Result<TachygramSetCommit, VerificationError> {
         self.verify_signatures(sighash)
             .map_err(VerificationError::Signatures)?;
@@ -1111,14 +1111,14 @@ impl<S: StampState> Bundle<S> {
     }
 }
 
-impl Bundle<StrippedStamp> {
+impl Bundle<()> {
     /// Read a stripped bundle whose stamp trailer is empty.
     ///
     /// # Errors
     ///
     /// Returns an error for invalid encodings or a wrong state byte.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        if StateByte::read(&mut reader)? != StateByte::StrippedStamp {
+        if StateByte::read(&mut reader)? != StateByte::Stripped {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unexpected tachyonBundleState",
@@ -1135,9 +1135,9 @@ pub enum TachyonBundle {
     /// No bundle.
     NoBundle,
     /// A bundle with its own proof (autonome or aggregate).
-    Proven(Bundle<ProofStamp<stamp::Compressed>>),
+    Proven(Bundle<Stamp<stamp::Compressed>>),
     /// A bundle with no internal proof (adjunct).
-    Adjunct(Bundle<StrippedStamp>),
+    Adjunct(Bundle<()>),
 }
 
 impl PartialEq for TachyonBundle {
@@ -1185,7 +1185,7 @@ impl TachyonBundle {
     /// on the `tachyonBundleState` byte.
     ///
     /// Decodes `0x00` (non-tachyon) as [`Self::NoBundle`], `0x01` as a
-    /// proof-stamped bundle, and `0x02` as a stripped bundle;
+    /// stamped bundle, and `0x02` as a stripped bundle;
     /// rejects any other byte.
     ///
     /// # Errors
@@ -1197,8 +1197,8 @@ impl TachyonBundle {
 
         Ok(match state {
             StateByte::NoBundle => Self::NoBundle,
-            StateByte::ProofStamp => Self::Proven(Bundle::read_proof_body(&mut reader)?),
-            StateByte::StrippedStamp => Self::Adjunct(Bundle::read_body(&mut reader)?),
+            StateByte::Stamped => Self::Proven(Bundle::read_proof_body(&mut reader)?),
+            StateByte::Stripped => Self::Adjunct(Bundle::read_body(&mut reader)?),
         })
     }
 
@@ -1241,7 +1241,7 @@ impl TachyonBundle {
         }
     }
 
-    /// Whether this bundle has a proof stamp listing at least one adjunct.
+    /// Whether this bundle has a stamp listing at least one adjunct.
     #[must_use]
     pub fn is_aggregate(&self) -> bool {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
@@ -1252,7 +1252,7 @@ impl TachyonBundle {
         }
     }
 
-    /// Whether this bundle has a proof stamp listing no adjuncts.
+    /// Whether this bundle has a stamp listing no adjuncts.
     #[must_use]
     pub fn is_autonome(&self) -> bool {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
