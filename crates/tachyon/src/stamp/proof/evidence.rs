@@ -742,6 +742,7 @@ impl Step<Pasta> for EvidenceTreeOpen {
         let left_encoded = Encoded::<D, Self::Left, HEADER_SIZE>::new(dr, &mut (), left.clone())?;
         let tree = left_encoded.as_gadget();
         let right_encoded = Encoded::<D, Self::Right, HEADER_SIZE>::new(dr, &mut (), right)?;
+        let bridge_hash = oracles.bridge_hash();
         let fields = QrBucketOutput {
             epoch: tree.epoch.clone(),
             anchor_start: tree.anchor_start.clone(),
@@ -752,10 +753,7 @@ impl Step<Pasta> for EvidenceTreeOpen {
                 &mut (),
                 witness.as_ref().map(|&(profile, _)| profile),
             )?,
-            contents_hash: [
-                oracles.bridge_hash().x().clone(),
-                oracles.bridge_hash().y().clone(),
-            ],
+            contents_hash: (bridge_hash.x().clone(), bridge_hash.y().clone()),
         };
         let zeta = oracles.zeta().clone();
         oracles.output(TachygramSetPoly::SLOT).open(dr, &zeta)?;
@@ -769,7 +767,10 @@ impl Step<Pasta> for EvidenceTreeOpen {
             &fields.contents_hash,
         )?;
         tree.root.enforce_equal(dr, &leaf)?;
-        let [hash_x, hash_y] = fields.contents_hash.each_ref().map(Element::value);
+        let (hash_x, hash_y) = (
+            fields.contents_hash.0.value(),
+            fields.contents_hash.1.value(),
+        );
         let output = D::just(|| {
             let (profile, _) = witness.take();
             let (epoch, anchor_start, anchor_next, discriminant, _) = left.take();

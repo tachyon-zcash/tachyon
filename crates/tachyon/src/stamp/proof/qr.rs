@@ -166,7 +166,7 @@ pub struct QrIntakeSidesOutput<'dr, D: Driver<'dr>> {
     #[ragu(gadget)]
     pub intake: QrIntakeOutput<'dr, D>,
     /// Bridge hash of the split's non-residue polynomial.
-    pub non_residue_hash: [Element<'dr, D>; 2],
+    pub non_residue_hash: (Element<'dr, D>, Element<'dr, D>),
 }
 
 impl Header<Fp> for QrIntakeSides {
@@ -212,7 +212,7 @@ impl Header<Fp> for QrIntakeSides {
                     },
                 ),
             )?,
-            non_residue_hash: [
+            non_residue_hash: (
                 Element::alloc(
                     dr,
                     allocator,
@@ -223,7 +223,7 @@ impl Header<Fp> for QrIntakeSides {
                     allocator,
                     non_residue_hash.as_ref().map(|coordinates| coordinates.1),
                 )?,
-            ],
+            ),
         })
     }
 }
@@ -732,16 +732,14 @@ impl Step<Pasta> for QrIntakeSplit {
         let one = Element::constant(dr, Fp::ONE);
         contents_at_z.sub(dr, &one).enforce_nonzero(dr)?;
 
-        let non_residue_hash = [
-            oracles.bridge_hash().x().clone(),
-            oracles.bridge_hash().y().clone(),
-        ];
-        let [first, second] = non_residue_hash.each_ref().map(Element::value);
+        let bridge_hash = oracles.bridge_hash();
+        let non_residue_hash = (bridge_hash.x().clone(), bridge_hash.y().clone());
+        let (x, y) = (non_residue_hash.0.value(), non_residue_hash.1.value());
         let data = D::just(|| {
             let (epoch, anchor_prev, anchor_end, discriminant, profile) = left.take();
             let () = right.take();
             #[expect(clippy::expect_used, reason = "Ragu supplies commitment coordinates")]
-            let bridge_hash = EpAffine::from_xy(*first.take(), *second.take())
+            let non_residue_bridge = EpAffine::from_xy(*x.take(), *y.take())
                 .map(TachygramSetBridge::from)
                 .expect("bridge commitment lies on the curve");
             (
@@ -750,7 +748,7 @@ impl Step<Pasta> for QrIntakeSplit {
                 anchor_end,
                 discriminant,
                 profile,
-                bridge_hash,
+                non_residue_bridge,
             )
         });
         let fields = QrIntakeSidesOutput {
@@ -943,14 +941,9 @@ impl Step<Pasta> for QrSideDescend {
             (&sides.intake.discriminant, &selection.intake.discriminant),
             (&sides.intake.profile.depth, &selection.intake.profile.depth),
             (&sides.intake.profile.bits, &selection.intake.profile.bits),
+            (&sides.non_residue_hash.0, &selection.non_residue_hash.0),
+            (&sides.non_residue_hash.1, &selection.non_residue_hash.1),
         ] {
-            source.enforce_equal(dr, selected)?;
-        }
-        for (source, selected) in sides
-            .non_residue_hash
-            .iter()
-            .zip(&selection.non_residue_hash)
-        {
             source.enforce_equal(dr, selected)?;
         }
         let bit = Boolean::alloc(dr, &mut (), witness.as_ref().map(|&(class,)| class.bit()))?;
@@ -1056,7 +1049,7 @@ pub struct QrBucketOutput<'dr, D: Driver<'dr>> {
     pub discriminant: Element<'dr, D>,
     #[ragu(gadget)]
     pub profile: gadgets::qr::QrProfile<'dr, D>,
-    pub contents_hash: [Element<'dr, D>; 2],
+    pub contents_hash: (Element<'dr, D>, Element<'dr, D>),
 }
 
 impl Header<Fp> for QrBucket {
@@ -1121,7 +1114,7 @@ impl Header<Fp> for QrBucket {
                 allocator,
                 witness.as_ref().map(|&(.., profile, _)| profile),
             )?,
-            contents_hash: [
+            contents_hash: (
                 Element::alloc(
                     dr,
                     allocator,
@@ -1132,7 +1125,7 @@ impl Header<Fp> for QrBucket {
                     allocator,
                     contents_hash.as_ref().map(|coordinates| coordinates.1),
                 )?,
-            ],
+            ),
         })
     }
 }
@@ -1217,18 +1210,19 @@ impl Step<Pasta> for QrBucketSeal {
         let boundary = poseidon::circuit::anchor_next_epoch(dr, &previous, &intake.epoch)?;
         intake.anchor_prev.enforce_equal(dr, &boundary)?;
         let crossing = poseidon::circuit::anchor_next_epoch(dr, &intake.anchor_end, &next)?;
+        let bridge_hash = oracles.bridge_hash();
         let fields = QrBucketOutput {
             epoch: intake.epoch.clone(),
             anchor_start: intake.anchor_prev.clone(),
             anchor_next: crossing,
             discriminant: intake.discriminant.clone(),
             profile: intake.profile.clone(),
-            contents_hash: [
-                oracles.bridge_hash().x().clone(),
-                oracles.bridge_hash().y().clone(),
-            ],
+            contents_hash: (bridge_hash.x().clone(), bridge_hash.y().clone()),
         };
-        let [hash_x, hash_y] = fields.contents_hash.each_ref().map(Element::value);
+        let (hash_x, hash_y) = (
+            fields.contents_hash.0.value(),
+            fields.contents_hash.1.value(),
+        );
         let data = D::just(|| {
             let (epoch, anchor_prev, _, discriminant, profile) = left.take();
             #[expect(clippy::expect_used, reason = "Ragu supplies commitment coordinates")]
