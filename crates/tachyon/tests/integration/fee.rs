@@ -15,7 +15,7 @@ use zcash_tachyon::{
     note,
     pasta::Fp,
     stamp::{
-        self, Proof as _, ProofStamp,
+        self, Proof as _, Stamp,
         proof::{
             App, output,
             transaction::{Actions, FeeFuse, FeeSeed, OutputAction, Transaction},
@@ -34,11 +34,8 @@ use crate::fixtures::{
     },
 };
 
-fn fee_less_output_bundle(
-    app: &App<'_>,
-    max_fee_note: Note,
-) -> Bundle<ProofStamp<stamp::Uncompressed>> {
-    static FEE_LESS: Proved<Bundle<ProofStamp<stamp::Uncompressed>>> =
+fn fee_less_output_bundle(app: &App<'_>, max_fee_note: Note) -> Bundle<Stamp<stamp::Uncompressed>> {
+    static FEE_LESS: Proved<Bundle<Stamp<stamp::Uncompressed>>> =
         Proved::new("fee less output bundle");
     let anchor = PoolSim::shared().mint_anchor();
     let wallet = WalletSim::new(shared_sk());
@@ -68,7 +65,7 @@ fn fee_less_output_bundle(
                 app.bootstrap_proof().clone().carry::<()>(()),
             )
             .unwrap();
-        let stamp = ProofStamp {
+        let stamp = Stamp {
             anchor,
             tachygram_set: TachygramSetPoly::from_iter([cm, pad]).commit(),
             adjuncts: BTreeSet::new(),
@@ -596,7 +593,7 @@ fn zero_action_fee_seed_round_trips_and_verifies() {
     bundle.verify(rng, app, &sighash, &[]).unwrap();
     let mut bytes = Vec::new();
     bundle.write(&mut bytes).unwrap();
-    let decoded = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
+    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
     assert_eq!(decoded.auth_digest(), bundle.auth_digest());
     decoded.verify(rng, app, &sighash, &[]).unwrap();
 }

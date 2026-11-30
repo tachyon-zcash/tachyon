@@ -11,7 +11,7 @@ use zcash_tachyon::{
     ActionSetPoly, Anchor, BlockHeight, Tachygram, TachygramSetPoly, VerificationError,
     VerifyCoverageError, bundle,
     stamp::{
-        self, ProofStamp,
+        self, Stamp,
         proof::transaction::{Transaction, TransactionUnmerge},
     },
     value, witness,
@@ -91,7 +91,7 @@ fn unmerge_removes_a_divisor_across_merge_boundaries() {
     let decoded_aggregate = {
         let mut bytes = Vec::new();
         all_three.write(&mut bytes).unwrap();
-        ProofStamp::<stamp::Uncompressed>::read(&*bytes).unwrap()
+        Stamp::<stamp::Uncompressed>::read(&*bytes).unwrap()
     };
     assert_eq!(decoded_aggregate.adjuncts, all_three.adjuncts);
     for (divisor, divisor_covered, adjuncts) in [
