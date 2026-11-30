@@ -55,18 +55,18 @@ use crate::{
 };
 
 /// An empty stamp whose proof is carried by
-/// an aggregate whose [`ProofStamp::adjuncts`] lists the txid of this bundle's
+/// an aggregate whose [`Stamp::adjuncts`] lists the txid of this bundle's
 /// transaction.
 #[derive(Clone, Debug, PartialEq, TotalEq)]
 pub struct StrippedStamp;
 
 mod stamp_sealed {
     pub trait Sealed {}
-    impl<P: super::Proof> Sealed for super::ProofStamp<P> {}
+    impl<P: super::Proof> Sealed for super::Stamp<P> {}
     impl Sealed for super::StrippedStamp {}
 }
 
-/// Bundle states that carry a stamp: [`ProofStamp`] or [`StrippedStamp`].
+/// Bundle states that carry a stamp: [`Stamp`] or [`StrippedStamp`].
 pub trait StampState: stamp_sealed::Sealed {
     /// A stamp's `hStampTachyon`. See [`blake2b::stamp_digest`].
     ///
@@ -122,7 +122,7 @@ mod sealed {
     impl Sealed for super::Compressed {}
 }
 
-/// The Ragu proof a [`ProofStamp`] carries: [`Uncompressed`] or [`Compressed`].
+/// The Ragu proof a [`Stamp`] carries: [`Uncompressed`] or [`Compressed`].
 pub trait Proof: sealed::Sealed {
     /// The proof-encoding transport bound for this application.
     fn encoded_len() -> usize;
@@ -220,7 +220,7 @@ impl Proof for Compressed {
     }
 }
 
-impl<P: Proof> StampState for ProofStamp<P> {
+impl<P: Proof> StampState for Stamp<P> {
     fn stamp_digest(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
@@ -239,7 +239,7 @@ impl<P: Proof> StampState for ProofStamp<P> {
     }
 
     fn state_byte() -> StateByte {
-        StateByte::ProofStamp
+        StateByte::Stamped
     }
 
     fn read<R: Read>(reader: &mut R) -> io::Result<Self> {
@@ -251,7 +251,7 @@ impl<P: Proof> StampState for ProofStamp<P> {
     }
 }
 
-impl<P: Proof> ProofStamp<P> {
+impl<P: Proof> Stamp<P> {
     /// Read the stamp trailer from the consensus wire format.
     /// The adjunct list and the proof blob each have a
     /// compactSize prefix. The proof is bounded by the proof type's encoded
@@ -351,7 +351,7 @@ impl<P: Proof> ProofStamp<P> {
     }
 }
 
-/// Everything needed to produce a [`ProofStamp`].
+/// Everything needed to produce a [`Stamp`].
 ///
 /// The statement includes each action's descriptor and tachygram pair, the fee
 /// descriptor, and the `anchor`. The planned witnesses are each action's
@@ -403,22 +403,22 @@ impl Plan {
         }
     }
 
-    /// Prove a single [`ProofStamp`] for this plan.
+    /// Prove a single [`Stamp`] for this plan.
     ///
-    /// Returns the proof stamp, a descriptor-keyed map of tachygram pairs,
+    /// Returns the stamp, a descriptor-keyed map of tachygram pairs,
     /// the fee change, and the fee. Each pair has the smaller tachygram first.
     /// Successful construction does not guarantee that the stamp verifies.
     ///
     /// `spend_pcds` pairs with the planned spends by position. For each
     /// **spend**, [`spend::SpendBind`] derives the live nullifier pair and
-    /// [`ProofStamp::prove_spend`] proves the action at the spendable's
+    /// [`Stamp::prove_spend`] proves the action at the spendable's
     /// anchor. If that anchor differs from the plan's anchor, the spend comes
     /// with a list of [`AnchorSpan`](pool::AnchorSpan)s and their members
     /// polynomials. [`ActionLift`] moves the spend's actions along each span in
     /// order. The first span must contain the spendable's anchor, each later
     /// span must contain the previous span's `anchor_end`, and the last span
     /// must end at the plan's anchor. For each **output**,
-    /// [`ProofStamp::prove_output`] proves the action at the plan's anchor.
+    /// [`Stamp::prove_output`] proves the action at the plan's anchor.
     ///
     /// The planned actions are recursively merged via [`ActionMerge`] into a
     /// single proof, whose coverage is the planned descriptors. [`FeeFuse`]
@@ -456,7 +456,7 @@ impl Plan {
         )>,
     ) -> Result<
         (
-            ProofStamp<Uncompressed>,
+            Stamp<Uncompressed>,
             BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
             Tachygram,
             value::Positive,
@@ -505,7 +505,7 @@ impl Plan {
                 .map_err(ProveError::ProofFailed)?;
 
             let (digests, tachygrams, spend_anchor, spend_proof, pair) =
-                ProofStamp::prove_spend(rng, app, theta, bind_pcd, *pak)
+                Stamp::prove_spend(rng, app, theta, bind_pcd, *pak)
                     .map_err(ProveError::ProofFailed)?;
             let mut stamp_pcd = spend_proof.carry::<Actions>(spend_anchor);
             for span in spans {
@@ -527,7 +527,7 @@ impl Plan {
 
         for (desc, theta, note, rcv) in self.outputs {
             let (digests, tachygrams, anchor, proof, pair) =
-                ProofStamp::prove_output(rng, app, theta, rcv, note, self.anchor)
+                Stamp::prove_output(rng, app, theta, rcv, note, self.anchor)
                     .map_err(ProveError::ProofFailed)?;
             entries.push((
                 BTreeMap::from([(desc, pair)]),
@@ -621,7 +621,7 @@ impl Plan {
             .collect::<TachygramSetPoly>()
             .commit();
         Ok((
-            ProofStamp {
+            Stamp {
                 anchor,
                 tachygram_set,
                 adjuncts: BTreeSet::new(),
@@ -671,7 +671,7 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 /// that made them and their instances, and its own opening points and values.
 /// For [`spend::SpendBind`] that is the spent note's opening and master key.
 #[derive(Clone, Debug)]
-pub struct ProofStamp<P: Proof> {
+pub struct Stamp<P: Proof> {
     /// The historic pool state for which this stamp is valid.
     pub anchor: Anchor,
 
@@ -690,7 +690,7 @@ pub struct ProofStamp<P: Proof> {
     pub proof: Box<P>,
 }
 
-impl ProofStamp<Uncompressed> {
+impl Stamp<Uncompressed> {
     /// Proves a single output action, returning `(digests, tachygrams,
     /// anchor, proof, pair)`. The proof is not rerandomized.
     ///
@@ -1225,11 +1225,11 @@ impl ProofStamp<Uncompressed> {
         self,
         rng: &mut RNG,
         app: &App<'_>,
-    ) -> Result<ProofStamp<Compressed>, ragu::Error> {
+    ) -> Result<Stamp<Compressed>, ragu::Error> {
         let bridge = bridge_hash(self.tachygram_set.into()).into();
         let pcd = self.proof.carry::<Transaction>((bridge, self.anchor));
         let (compressed, _) = app.compress(&pcd, rng)?.into_parts();
-        Ok(ProofStamp {
+        Ok(Stamp {
             anchor: self.anchor,
             tachygram_set: self.tachygram_set,
             adjuncts: self.adjuncts,
@@ -1238,7 +1238,7 @@ impl ProofStamp<Uncompressed> {
     }
 }
 
-impl<P: Proof> ProofStamp<P> {
+impl<P: Proof> Stamp<P> {
     /// Reconstruct the PCD header and verify the proof.
     ///
     /// # Soundness

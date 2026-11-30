@@ -14,7 +14,7 @@ use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rand_core::CryptoRng;
 use zcash_tachyon::{
-    ActionDigest, ActionSetPoly, BlockHeight, CompactSize, ProofStamp, Tachygram, TachygramSetPoly,
+    ActionDigest, ActionSetPoly, BlockHeight, CompactSize, Stamp, Tachygram, TachygramSetPoly,
     action, bundle,
     entropy::ActionEntropy,
     fee,
@@ -41,10 +41,7 @@ use crate::fixtures::{
 fn forge_overlapping_merge<RNG: CryptoRng>(
     rng: &mut RNG,
     app: &App<'_>,
-    (stamp_a, stamp_b): (
-        &ProofStamp<stamp::Uncompressed>,
-        &ProofStamp<stamp::Uncompressed>,
-    ),
+    (stamp_a, stamp_b): (&Stamp<stamp::Uncompressed>, &Stamp<stamp::Uncompressed>),
     (digests, tachygrams): (&[ActionDigest], &[Tachygram]),
 ) -> ragu::Pcd<Pasta, WalletRank, Transaction> {
     let left_pcd = stamp_a.proof.clone().carry::<Transaction>((
@@ -400,7 +397,7 @@ fn overlapping_stamps_cannot_aggregate() {
 
         let forged =
             forge_overlapping_merge(rng, app, (&left, &right), (&digests, &merged_tachygrams));
-        let stamp = ProofStamp {
+        let stamp = Stamp {
             anchor: forged.data().1,
             tachygram_set: merged_tachygrams
                 .iter()
@@ -479,7 +476,7 @@ fn read_rejects_wrong_proof_size() {
             .unwrap();
         bytes.extend_from_slice(&proof);
         let mut reader = bytes.as_slice();
-        let err = ProofStamp::<stamp::Uncompressed>::read(&mut reader).unwrap_err();
+        let err = Stamp::<stamp::Uncompressed>::read(&mut reader).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(reader.len(), proof.len() - compressed_size);
     }
@@ -499,7 +496,7 @@ fn read_rejects_wrong_proof_size() {
             .unwrap()
             .write(&mut bytes)
             .unwrap();
-        let err = ProofStamp::<stamp::Compressed>::read(&*bytes).unwrap_err();
+        let err = Stamp::<stamp::Compressed>::read(&*bytes).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(err.to_string(), "proof size exceeds transport bound");
     }
@@ -515,7 +512,7 @@ fn output_stamp_round_trips_and_binds_its_tachygram_set() {
 
     let mut buf: Vec<u8> = Vec::new();
     stamp.write(&mut buf).unwrap();
-    let decoded = ProofStamp::<stamp::Uncompressed>::read(&*buf).unwrap();
+    let decoded = Stamp::<stamp::Uncompressed>::read(&*buf).unwrap();
     assert_eq!(decoded.adjuncts, stamp.adjuncts);
     assert_eq!(decoded.anchor, stamp.anchor);
     assert_eq!(decoded.tachygram_set, stamp.tachygram_set);
@@ -525,7 +522,7 @@ fn output_stamp_round_trips_and_binds_its_tachygram_set() {
             .unwrap()
     );
 
-    let forged = ProofStamp {
+    let forged = Stamp {
         tachygram_set: TachygramSetPoly::from_iter([Tachygram::random(rng)]).commit(),
         ..stamp
     };
@@ -562,7 +559,7 @@ fn lift_moves_the_anchor_and_keeps_the_proof_valid() {
 
     let mut bytes = Vec::new();
     stamp.write(&mut bytes).unwrap();
-    let decoded = ProofStamp::<stamp::Uncompressed>::read(&*bytes).unwrap();
+    let decoded = Stamp::<stamp::Uncompressed>::read(&*bytes).unwrap();
     let lifted_decoded = decoded
         .lift(rng, app, &descriptors, &fees, vec![span.clone()])
         .unwrap();

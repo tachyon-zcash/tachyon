@@ -185,7 +185,7 @@ Each path consumes the same action plans but produces a different component of t
 - **Binding**: the [bundle commitment](#bundle-commitment) feeds into the transaction sighash, which the binding key signs.
 - **Proving**: each action plan yields `Actions`; leaves merge into one `Actions` PCD, and [`FeeFuse`](./fee.md#fee-steps) applies the fee to produce a stamp. A zero-action plan uses `FeeSeed`.
 
-Authorizing and binding produce the descriptor-keyed action signatures and the binding signature. Proving returns the proof stamp, a descriptor-keyed pair map, the change commitment, and the chosen fee. `bundle::Plan::assemble` combines both outputs with the plan, checking that their descriptor keys match. The paths can run in either order or concurrently.
+Authorizing and binding produce the descriptor-keyed action signatures and the binding signature. Proving returns the stamp, a descriptor-keyed pair map, the change commitment, and the chosen fee. `bundle::Plan::assemble` combines both outputs with the plan, checking that their descriptor keys match. The paths can run in either order or concurrently.
 
 ```mermaid
 flowchart LR
@@ -241,7 +241,7 @@ flowchart LR
             fee_seed((FeeSeed))
         end
     end
-    action_plan -.- leaf -.- merge -.- actions -.- fee_fuse -.- proved_stamp["ProofStamp"]
+    action_plan -.- leaf -.- merge -.- actions -.- fee_fuse -.- proved_stamp["Stamp"]
     leaf -.- pairs["descriptor-keyed pair map"]
     zero_actions["0 actions"] -.- fee_seed -.- proved_stamp
     max_fee_note -.- fee_fuse & fee_seed -.- proved_change["change commitment"]
@@ -444,7 +444,7 @@ and Proving
         note over Stamper: adjuncts = empty
         destroy Stamper
         note over Stamper: each pair smaller tachygram first, pairs in descriptor order
-        Stamper ->> User: (ProofStamp { anchor, tachygram_set, adjuncts, proof }, descriptor to pair map, cm_change, fee)
+        Stamper ->> User: (Stamp { anchor, tachygram_set, adjuncts, proof }, descriptor to pair map, cm_change, fee)
     end
 end
 

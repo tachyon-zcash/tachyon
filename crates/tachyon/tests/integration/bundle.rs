@@ -27,7 +27,7 @@ use zcash_tachyon::{
     fee,
     keys::private,
     pasta::{Ep, EqAffine, Fp},
-    stamp::{self, ProofStamp, StrippedStamp},
+    stamp::{self, Stamp, StrippedStamp},
     value, *,
 };
 
@@ -347,7 +347,7 @@ fn duplicated_spend_cannot_inflate() {
 
     let mut buf = Vec::new();
     bundle.write(&mut buf).unwrap();
-    let err = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf).unwrap_err();
+    let err = Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(err.to_string(), "tachygrams are not unique");
 
@@ -513,7 +513,7 @@ fn stamped_bundle_round_trips() {
     let (_, stamped) = spend(app);
     let mut buf = Vec::new();
     stamped.write(&mut buf).unwrap();
-    let decoded = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf).unwrap();
+    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf).unwrap();
     assert_eq!(
         TachyonBundle::read(&*buf).unwrap_err().kind(),
         io::ErrorKind::InvalidData
@@ -541,7 +541,7 @@ fn stamped_bundle_round_trips() {
     let erased = TachyonBundle::from(compressed);
     erased.write(&mut erased_buf).unwrap();
     assert_eq!(erased_buf, bytes);
-    let mut block = Bundle::<ProofStamp<stamp::Compressed>>::read(&*bytes).unwrap();
+    let mut block = Bundle::<Stamp<stamp::Compressed>>::read(&*bytes).unwrap();
     assert_eq!(block.actions, decoded.actions);
     assert_eq!(block.fee.v_fee, decoded.fee.v_fee);
     assert_eq!(block.fee_auth, decoded.fee_auth);
@@ -747,7 +747,7 @@ fn read_bounds_the_fee() {
     maximum_fee[fee_at..fee_at + 8].copy_from_slice(&MAX_MONEY.to_le_bytes());
     assert_eq!(
         u64::from(
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*maximum_fee)
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*maximum_fee)
                 .unwrap()
                 .fee
                 .v_fee
@@ -771,7 +771,7 @@ fn read_bounds_the_fee() {
         let mut invalid_stripped = stripped.clone();
         invalid_stripped[fee_at..fee_at + 8].copy_from_slice(&amount.to_le_bytes());
         for err in [
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*invalid).unwrap_err(),
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*invalid).unwrap_err(),
             TachyonBundle::read(&*invalid).unwrap_err(),
             Bundle::<StrippedStamp>::read(&*invalid_stripped).unwrap_err(),
             TachyonBundle::read(&*invalid_stripped).unwrap_err(),
@@ -807,7 +807,7 @@ fn read_rejects_identity_action_and_fee_points() {
         let mut stripped_action = stripped.clone();
         stripped_action[point_at..point_at + 32].copy_from_slice(&identity);
         for action_error in [
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*invalid_action).unwrap_err(),
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*invalid_action).unwrap_err(),
             TachyonBundle::read(&*stripped_action).unwrap_err(),
         ] {
             assert_eq!(action_error.kind(), io::ErrorKind::InvalidData);
@@ -819,7 +819,7 @@ fn read_rejects_identity_action_and_fee_points() {
     let mut invalid_stripped = stripped;
     invalid_stripped[cv_feemax_at..cv_feemax_at + 32].copy_from_slice(&identity);
     for err in [
-        Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*invalid).unwrap_err(),
+        Bundle::<Stamp<stamp::Uncompressed>>::read(&*invalid).unwrap_err(),
         TachyonBundle::read(&*invalid).unwrap_err(),
         Bundle::<StrippedStamp>::read(&*invalid_stripped).unwrap_err(),
         TachyonBundle::read(&*invalid_stripped).unwrap_err(),
@@ -896,7 +896,7 @@ fn bundles_round_trip_at_action_count_limits() {
         };
         bytes.clear();
         proof_bundle.write(&mut bytes).unwrap();
-        let decoded = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
+        let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
         assert_eq!(decoded.actions.len(), n);
         assert_eq!(decoded.actions, proof_bundle.actions);
         let mut round_trip = Vec::new();
@@ -911,7 +911,7 @@ fn bundle_state_mismatches_are_rejected() {
 
     let buf: &[u8] = &[0x03];
     for err in [
-        Bundle::<ProofStamp<stamp::Uncompressed>>::read(buf).unwrap_err(),
+        Bundle::<Stamp<stamp::Uncompressed>>::read(buf).unwrap_err(),
         Bundle::<StrippedStamp>::read(buf).unwrap_err(),
         TachyonBundle::read(buf).unwrap_err(),
     ] {
@@ -934,12 +934,12 @@ fn bundle_state_mismatches_are_rejected() {
         "unexpected tachyonBundleState"
     );
     assert_eq!(
-        Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*adjunct_buf)
+        Bundle::<Stamp<stamp::Uncompressed>>::read(&*adjunct_buf)
             .unwrap_err()
             .to_string(),
         "unexpected tachyonBundleState"
     );
-    Bundle::<ProofStamp<stamp::Compressed>>::try_from(TachyonBundle::from(adjunct)).unwrap_err();
+    Bundle::<Stamp<stamp::Compressed>>::try_from(TachyonBundle::from(adjunct)).unwrap_err();
 }
 
 #[test]
@@ -1024,7 +1024,7 @@ fn a_pair_verifies_in_either_order_but_not_repeated() {
     bundle.actions[0].tachygrams = (second, first);
     assert_eq!(bundle.actions[0].digest(), action_digest);
     bundle.write(&mut bytes).unwrap();
-    let decoded = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
+    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
     assert_eq!(decoded.actions, bundle.actions);
     let verified = decoded.verify(rng, app, &mock_sighash(decoded.commitment()), &[]);
     assert_eq!(verified.unwrap(), decoded.stamp.tachygram_set);
@@ -1032,7 +1032,7 @@ fn a_pair_verifies_in_either_order_but_not_repeated() {
     bundle.actions[0].tachygrams = (first, first);
     bytes.clear();
     bundle.write(&mut bytes).unwrap();
-    let err = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err();
+    let err = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(err.to_string(), "tachygrams are not unique");
     assert_matches!(
@@ -1055,7 +1055,7 @@ fn read_bounds_the_action_count() {
             .write(&mut bytes)
             .unwrap();
         for err in [
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
             TachyonBundle::read(&*bytes).unwrap_err(),
         ] {
             assert_eq!(err.kind(), kind);
@@ -1077,7 +1077,7 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
     bundle.stamp.adjuncts.extend([low, high]);
     let mut buf = Vec::new();
     bundle.write(&mut buf).unwrap();
-    let decoded = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf).unwrap();
+    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf).unwrap();
     assert_eq!(decoded.stamp.adjuncts, bundle.stamp.adjuncts);
     assert_eq!(decoded.auth_digest(), bundle.auth_digest());
     assert!(decoded.is_aggregate());
@@ -1095,7 +1095,7 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
         let mut edited = buf.clone();
         edited[list.clone()].copy_from_slice(&edited_list);
         for err in [
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*edited).unwrap_err(),
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*edited).unwrap_err(),
             TachyonBundle::read(&*edited).unwrap_err(),
         ] {
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -1113,7 +1113,7 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
             .write(&mut bytes)
             .unwrap();
         for err in [
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
             TachyonBundle::read(&*bytes).unwrap_err(),
         ] {
             assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
@@ -1131,7 +1131,7 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
         .collect();
     let mut complete = Vec::new();
     oversized.write(&mut complete).unwrap();
-    let overcap_error = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*complete).unwrap_err();
+    let overcap_error = Bundle::<Stamp<stamp::Uncompressed>>::read(&*complete).unwrap_err();
     assert_eq!(overcap_error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(overcap_error.to_string(), "too many adjuncts");
     let rng = &mut StdRng::seed_from_u64(0);
@@ -1158,13 +1158,13 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
         .unwrap()
         .write(&mut trailer)
         .unwrap();
-    let count_error = ProofStamp::<stamp::Uncompressed>::read(&*trailer).unwrap_err();
+    let count_error = Stamp::<stamp::Uncompressed>::read(&*trailer).unwrap_err();
     assert_eq!(count_error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(count_error.to_string(), "too many adjuncts");
     let mut bytes = empty[..count_at - 64].to_vec();
     bytes.extend_from_slice(&trailer);
     for standalone_error in [
-        Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
+        Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
         TachyonBundle::read(&*bytes).unwrap_err(),
     ] {
         assert_eq!(standalone_error.kind(), io::ErrorKind::InvalidData);
@@ -1180,7 +1180,7 @@ fn read_rejects_an_identity_tachygram_set() {
     let mut bytes = Vec::new();
     bundle.write(&mut bytes).unwrap();
     for err in [
-        Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
+        Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
         TachyonBundle::read(&*bytes).unwrap_err(),
     ] {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -1286,7 +1286,7 @@ fn read_bounds_the_value_balance() {
 
     for value_balance in [max_money, -max_money] {
         buf[1..9].copy_from_slice(&value_balance.to_le_bytes());
-        let decoded: i64 = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf)
+        let decoded: i64 = Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf)
             .unwrap()
             .value_balance
             .into();
@@ -1295,7 +1295,7 @@ fn read_bounds_the_value_balance() {
     for value_balance in [max_money + 1, -max_money - 1, i64::MAX, i64::MIN] {
         buf[1..9].copy_from_slice(&value_balance.to_le_bytes());
         for err in [
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf).unwrap_err(),
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf).unwrap_err(),
             TachyonBundle::read(&*buf).unwrap_err(),
         ] {
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -1366,7 +1366,7 @@ fn memo_round_trips_and_rejects_truncation() {
         let mut buf = Vec::new();
         bundle.write(&mut buf).unwrap();
         assert_eq!(
-            Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf)
+            Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf)
                 .unwrap()
                 .memo,
             memo
@@ -1377,7 +1377,7 @@ fn memo_round_trips_and_rejects_truncation() {
     let mut buf = Vec::new();
     bundle.write(&mut buf).unwrap();
     buf.truncate(1024);
-    let err = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*buf).unwrap_err();
+    let err = Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
 }
 
@@ -1528,12 +1528,12 @@ fn bundle_lift_over_an_aggregate() {
 
     let mut bytes = Vec::new();
     lifted.write(&mut bytes).unwrap();
-    let decoded = Bundle::<ProofStamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
+    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
     assert!(decoded.verify_proof(rng, app, &digests).unwrap());
     let compressed = decoded.stamp.compress(rng, app).unwrap();
     bytes.clear();
     compressed.write(&mut bytes).unwrap();
-    let decoded_stamp = ProofStamp::<stamp::Compressed>::read(&*bytes).unwrap();
+    let decoded_stamp = Stamp::<stamp::Compressed>::read(&*bytes).unwrap();
     assert_eq!(decoded_stamp.adjuncts, adjunct_txids);
     assert!(decoded_stamp.verify_proof(rng, app, digests).unwrap());
 }
