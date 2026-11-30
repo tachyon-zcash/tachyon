@@ -983,8 +983,9 @@ fn auth_digest_invariants() {
     let mut anchor = stamped.clone();
     anchor.stamp.anchor = Anchor::random(rng);
     let mut tachygram_set = stamped.clone();
-    tachygram_set.stamp.tachygram_set =
-        TachygramSetPoly::from_iter([Tachygram::random(rng)]).commit();
+    tachygram_set.stamp.tachygram_set = TachygramSetPoly::try_from_roots([Tachygram::random(rng)])
+        .unwrap()
+        .commit();
     let other = alice(app).1;
     let mut proof = stamped.clone();
     proof.stamp.proof = other.stamp.proof;

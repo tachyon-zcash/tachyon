@@ -816,9 +816,8 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
             digests.push(fee_descriptor.digest(cm_change));
         }
 
-        let tachygram_set = covered_tachygrams
-            .into_iter()
-            .collect::<TachygramSetPoly>()
+        let tachygram_set = TachygramSetPoly::try_from_roots(covered_tachygrams)
+            .map_err(|_capacity| VerifyCoverageError::WrongTachygramSet)?
             .commit();
 
         if self.stamp.tachygram_set != tachygram_set {
@@ -837,8 +836,9 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if the proof system fails. A disproved
-    /// proof is reported as `Ok(false)`, not an error.
+    /// Returns an error if the action polynomial cannot be encoded or Ragu
+    /// fails, including during compression of a full proof. A commitment
+    /// mismatch or a negative verification result gives `Ok(false)`.
     pub fn verify_proof<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
