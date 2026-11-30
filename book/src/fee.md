@@ -181,7 +181,9 @@ rejects repeated action descriptors, fee descriptors, or tachygrams. Two
 fee descriptors with the same max fee commitment and fee count as repeated
 even if their change commitments differ. An accepted proof therefore covers
 each signed max fee commitment at its published fee and binds the published
-fee change commitment.
+fee change commitment. Coverage verification rejects repeats within the stamp;
+the node also rejects descriptors repeated across stamps in the same block
+under [block rule D](./aggregation.md#block-rules).
 
 `FeeFuse` accepts only `Actions`, so it applies at most once per
 lineage. Merging and lifting carry fee digests and fee change commitments
