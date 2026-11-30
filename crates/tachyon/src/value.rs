@@ -89,6 +89,20 @@ impl Trapdoor {
 #[expect(clippy::module_name_repetitions, reason = "deliberate name")]
 pub struct ValueCommitment(#[debug(skip)] Ep);
 
+impl PartialOrd for Commitment {
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Commitment {
+    fn cmp(&self, other: &Self) -> cmp::Ordering {
+        EpAffine::from(*self)
+            .to_bytes()
+            .cmp(&EpAffine::from(*other).to_bytes())
+    }
+}
+
 impl From<EpAffine> for Commitment {
     fn from(value: EpAffine) -> Self {
         Self(value.into())

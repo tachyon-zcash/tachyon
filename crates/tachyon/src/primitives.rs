@@ -1,6 +1,7 @@
 mod action_digest;
 mod anchor;
 mod block_height;
+mod descriptor;
 pub mod effect;
 mod epoch;
 mod evidence;
@@ -13,6 +14,7 @@ mod tachygram;
 pub use action_digest::ActionDigest;
 pub use anchor::{Anchor, AnchorError};
 pub use block_height::BlockHeight;
+pub use descriptor::Descriptor;
 pub use effect::Effect;
 pub use epoch::{EpochDiff, EpochIndex};
 pub use evidence::EvidenceTreeRoot;

@@ -1,7 +1,5 @@
 //! Fees and fee descriptors.
 
-use core::cmp;
-
 use derive_more::{Debug, Eq as TotalEq, PartialEq};
 
 use crate::{
@@ -12,7 +10,7 @@ use crate::{
 };
 
 /// A bundle's fee descriptor: the max fee commitment and the fee value.
-#[derive(Clone, Copy, Debug, PartialEq, TotalEq)]
+#[derive(Clone, Copy, Debug, PartialEq, TotalEq, PartialOrd, Ord)]
 pub struct Descriptor {
     /// The max fee commitment.
     pub cv_feemax: value::Commitment,
@@ -35,19 +33,5 @@ impl Descriptor {
             u64::from(self.v_fee),
             Fp::from(fee_change),
         ))
-    }
-}
-
-impl PartialOrd for Descriptor {
-    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Descriptor {
-    /// Orders by compressed commitment, then by fee amount.
-    fn cmp(&self, other: &Self) -> cmp::Ordering {
-        { <[u8; 32]>::from(self.cv_feemax).cmp(&<[u8; 32]>::from(other.cv_feemax)) }
-            .then(self.v_fee.cmp(&other.v_fee))
     }
 }

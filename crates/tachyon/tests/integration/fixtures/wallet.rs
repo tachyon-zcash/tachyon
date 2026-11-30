@@ -65,21 +65,14 @@ fn stamp_key(bundle: &Bundle<Stamp<stamp::Uncompressed>>) -> Vec<u8> {
         key.extend_from_slice(txid);
     }
     stamp.tachygram_set.write(&mut key).unwrap();
-    // The action digest binds each action's pair; the union does not.
-    // Keep the collection passed to merge/lift in the key.
-    key.extend_from_slice(&u32::try_from(bundle.actions.len()).unwrap().to_le_bytes());
-    for action in &bundle.actions {
-        action.descriptor.write(&mut key).unwrap();
-    }
-    key.extend_from_slice(&<[u8; 32]>::from(bundle.fee.cv_feemax));
-    key.extend_from_slice(&u64::from(bundle.fee.v_fee).to_le_bytes());
-    for tachygram in bundle
+    // Each digest binds its descriptor to its tachygrams; the set commitment does not.
+    for digest in bundle
         .actions
         .iter()
-        .flat_map(|action| <[Tachygram; 2]>::from(action.tachygrams))
-        .chain([bundle.fee_auth])
+        .map(action::Action::digest)
+        .chain([bundle.fee.digest(bundle.fee_auth)])
     {
-        key.extend_from_slice(&Fp::from(tachygram).to_bytes());
+        key.extend_from_slice(&Fp::from(digest).to_bytes());
     }
     key
 }

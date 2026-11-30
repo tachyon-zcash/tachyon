@@ -400,7 +400,7 @@ fn verify_rejects_a_fee_descriptor_shared_by_two_covered_bundles() {
     assert_matches!(
         aggregate.verify(rng, app, &sighash, &[&adjunct]),
         Err(VerificationError::Coverage(
-            VerifyCoverageError::DuplicateFees
+            VerifyCoverageError::DuplicateDescriptors
         ))
     );
 }
