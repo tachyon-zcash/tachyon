@@ -40,7 +40,7 @@ impl Action {
 }
 
 /// The effecting fields of an action, without its signature or tachygram pair.
-#[derive(Clone, Copy, Debug, PartialEq, TotalEq)]
+#[derive(Clone, Copy, Debug, PartialEq, TotalEq, PartialOrd, Ord)]
 pub struct Descriptor {
     /// Value commitment (EpAffine).
     ///
@@ -100,27 +100,6 @@ impl Descriptor {
         serialization::write_ep_affine(&mut writer, &self.cv.into())?;
         serialization::write_action_vk(&mut writer, &self.rk.0)?;
         Ok(())
-    }
-}
-
-impl PartialOrd for Descriptor {
-    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Descriptor {
-    fn cmp(&self, other: &Self) -> cmp::Ordering {
-        {
-            EpAffine::from(self.cv)
-                .to_bytes()
-                .cmp(&EpAffine::from(other.cv).to_bytes())
-        }
-        .then({
-            EpAffine::from(self.rk)
-                .to_bytes()
-                .cmp(&EpAffine::from(other.rk).to_bytes())
-        })
     }
 }
 

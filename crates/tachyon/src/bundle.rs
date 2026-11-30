@@ -126,7 +126,8 @@ use ragu::{
 use rand_core::CryptoRng;
 
 use crate::{
-    ActionDigest, ActionSetPoly, Note, Tachygram, TachygramSetCommit, TachygramSetPoly, action,
+    ActionDigest, ActionSetPoly, Descriptor, Note, Tachygram, TachygramSetCommit, TachygramSetPoly,
+    action,
     digest::blake2b,
     fee,
     keys::{private, public},
@@ -288,12 +289,9 @@ pub enum SignatureError {
 #[derive(Clone, Copy, Debug, Display, Error)]
 #[non_exhaustive]
 pub enum VerifyCoverageError {
-    /// The actions are not unique.
-    #[display("actions are not unique")]
-    DuplicateActions,
-    /// The fees are not unique.
-    #[display("fees are not unique")]
-    DuplicateFees,
+    /// An action or fee descriptor repeats among the covered bundles.
+    #[display("descriptors are not unique")]
+    DuplicateDescriptors,
     /// A tachygram repeats among the covered bundles.
     #[display("tachygrams are not unique")]
     DuplicateTachygrams,
@@ -887,14 +885,13 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
         );
 
         let mut covered_descriptors = BTreeSet::new();
-        let mut fee_descriptors = BTreeSet::new();
         let mut covered_tachygrams = BTreeSet::new();
         let mut digests = Vec::new();
 
         for (actions, fee_descriptor, cm_change) in covered {
             for action in actions {
-                if !covered_descriptors.insert(action.descriptor) {
-                    return Err(VerifyCoverageError::DuplicateActions);
+                if !covered_descriptors.insert(Descriptor::Action(action.descriptor)) {
+                    return Err(VerifyCoverageError::DuplicateDescriptors);
                 }
                 for tachygram in <[Tachygram; 2]>::from(action.tachygrams) {
                     if !covered_tachygrams.insert(tachygram) {
@@ -903,8 +900,8 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
                 }
                 digests.push(action.digest());
             }
-            if !fee_descriptors.insert(fee_descriptor) {
-                return Err(VerifyCoverageError::DuplicateFees);
+            if !covered_descriptors.insert(Descriptor::Fee(fee_descriptor)) {
+                return Err(VerifyCoverageError::DuplicateDescriptors);
             }
             if !covered_tachygrams.insert(cm_change) {
                 return Err(VerifyCoverageError::DuplicateTachygrams);

@@ -1,6 +1,6 @@
 //! Public (verification) keys.
 
-use core::cmp::Eq as CoreTotalEq;
+use core::cmp::{Eq as CoreTotalEq, Ordering};
 
 use derive_more::{Debug, Display};
 use ragu::udon::curve::Affine as _;
@@ -33,6 +33,20 @@ impl PartialEq for ActionVerificationKey {
         let bytes: [u8; 32] = self.0.into();
         let other_bytes: [u8; 32] = other.0.into();
         bytes == other_bytes
+    }
+}
+
+impl PartialOrd for ActionVerificationKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ActionVerificationKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        EpAffine::from(*self)
+            .to_bytes()
+            .cmp(&EpAffine::from(*other).to_bytes())
     }
 }
 
