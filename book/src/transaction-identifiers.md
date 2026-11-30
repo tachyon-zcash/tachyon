@@ -13,7 +13,7 @@ Zcash's transaction-level `auth_digest` commits to authorization data — the ha
 
 Tachyon's bundle contributes on both sides:
 
-- **Effecting data → `txid`.** Tachyon's contribution is the bundle commitment over $\mathsf{hActionsTachyon} \,\|\, \mathsf{valueBalanceTachyon} \,\|\, \mathsf{cvFeeMaxTachyon} \,\|\, \mathsf{hMemoTachyon}$.
+- **Effecting data → `txid`.** Tachyon's contribution is the bundle commitment over $\mathsf{valueBalanceTachyon} \,\|\, \mathsf{hActionsTachyon} \,\|\, \mathsf{cvFeeMaxTachyon} \,\|\, \mathsf{hMemoTachyon}$.
 - **Authorization data → `auth_digest`.** Tachyon's contribution hashes the bundle state byte, one signature-and-pair record per action, the fee, the fee change, the binding signature, and the stamp digest:
 
 $$
