@@ -134,8 +134,10 @@ const AUTH_DIGEST_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTachyHash";
 ///
 /// $$
 ///   \text{BLAKE2b-256}_\texttt{ZTxIdTachyonHash}(
-///     \mathsf{hActionsTachyon} \Vert \mathsf{valueBalanceTachyon} \Vert
-///     \mathsf{cvFeeMaxTachyon} \Vert \mathsf{hMemoTachyon}
+///     \mathsf{LE64}(\mathsf{valueBalanceTachyon}) \Vert
+///     \mathsf{hActionsTachyon} \Vert
+///     \mathsf{cvFeeMaxTachyon} \Vert
+///     \mathsf{hMemoTachyon}
 ///   )
 /// $$
 ///
@@ -143,6 +145,8 @@ const AUTH_DIGEST_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTachyHash";
 /// memo is included because it is effecting: relayers rewrite `auth_digest`
 /// during aggregation, so only the sighash can hold a payload a miner must not
 /// strip.
+///
+/// The 104-byte outer preimage follows wire order.
 #[must_use]
 pub fn bundle_commitment(
     action_commit: &[u8; 32],
@@ -151,8 +155,8 @@ pub fn bundle_commitment(
     memo_digest: &[u8; 32],
 ) -> [u8; 32] {
     hasher_256(BUNDLE_COMMITMENT_PERSONALIZATION, |state| {
-        state.update(action_commit);
         state.update(&value_balance.to_le_bytes());
+        state.update(action_commit);
         state.update(cv_feemax);
         state.update(memo_digest);
     })
