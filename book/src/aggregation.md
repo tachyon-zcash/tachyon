@@ -167,11 +167,12 @@ Two aggregates that list one transaction are alternatives, and a block takes at 
 
 ### Block rules
 
-A block validator checks every adjunct list against the block with three rules:
+A block validator checks adjunct coverage and descriptor uniqueness across all Tachyon bundles in the block:
 
 - **A.** Every listed `txid` is a transaction in the same block whose Tachyon bundle is stripped.
 - **B.** Every stripped bundle in the block is listed at least once.
 - **C.** No stripped bundle is listed more than once.
+- **D.** No action descriptor or fee descriptor occurs more than once in the block.
 
 Skipping rule B mints value.
 An unlisted stripped bundle is a set of actions with no stamp proof, and no other rule catches it.
@@ -183,7 +184,7 @@ A bundle covered by two stamps puts its tachygrams, including at least its fee c
 A validator indexes the block's stripped bundles by `txid`.
 For each proof stamp it takes the listed bundles out of the index and verifies the stamp with them.
 It fails if a listed `txid` is absent (rule A) or already taken (rule C), or if any stripped bundle is left in the index at the end (rule B).
-The rules rely on a `txid` naming one transaction within a block.
+Rules A–C rely on a `txid` naming one transaction within a block.
 
 Node test vectors:
 
@@ -191,6 +192,8 @@ Node test vectors:
 - A block with an aggregate that lists the `txid` of a transaction whose Tachyon bundle is stamped is invalid (rule A).
 - A block with a valid aggregate and one stripped bundle that no stamp lists is invalid (rule B).
 - A block with two aggregates, each valid with its adjuncts, that both list one stripped bundle is invalid (rule C).
+- A block with two bundles sharing an action descriptor is invalid, even if their tachygram pairs differ (rule D).
+- A block with two bundles sharing a fee descriptor is invalid, even if their fee change commitments differ (rule D).
 
 ## Adjunct list {#adjunct-list}
 
@@ -221,6 +224,8 @@ A stripped adjunct keeps its entire bundle body, including `cvFeeMaxTachyon`, `v
 Coverage verification walks the covered bundles once, before attempting stamp proof verification.
 It bounds the covered tachygrams, rejects a repeated action descriptor, fee descriptor or tachygram, and checks `cTachygrams` against the union of all covered action pairs and fee changes.
 It does not read the list.
+
+Coverage verification checks descriptor uniqueness within each stamp, including when an aggregator or miner checks a mempool transaction. The node also checks for repeats between stamps in the same block under [rule D](#block-rules).
 
 <!-- TODO
 p2p aggregation gossip is a secondary objective and aggregation has some complex constraints.

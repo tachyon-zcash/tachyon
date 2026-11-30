@@ -481,6 +481,7 @@ break verify_covered
     note over Consensus: d_fee_j = Poseidon_FeeDg(x(cv_feemax_j), y(cv_feemax_j), fee_j, cm_chg_j)
     note over Consensus: cTachygrams == Commit(product over covered pairs and fee changes of (X - tg))
 end
+note over Consensus: block rule D also rejects action or fee descriptors repeated across stamps
 break verify_proof
     note over Consensus: action_acc = Commit(product of (X - d_i) and (X - d_fee_j))
     note over Consensus: compare action_acc and cTachygrams against the proof's two output commitments
