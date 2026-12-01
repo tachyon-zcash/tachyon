@@ -57,7 +57,7 @@ pub(crate) fn other_sk() -> private::SpendingKey {
     private::SpendingKey::random(&mut StdRng::seed_from_u64(0x0B0B_05EE_D000_0001))
 }
 
-fn stamp_key(bundle: &Bundle<Stamp<stamp::Uncompressed>>) -> Vec<u8> {
+pub(crate) fn stamp_key(bundle: &Bundle<Stamp<stamp::Uncompressed>>) -> Vec<u8> {
     let stamp = &bundle.stamp;
     let mut key = Fp::from(stamp.anchor).to_bytes().to_vec();
     key.extend_from_slice(&u32::try_from(stamp.adjuncts.len()).unwrap().to_le_bytes());

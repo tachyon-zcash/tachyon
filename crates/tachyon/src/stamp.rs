@@ -60,23 +60,56 @@ use crate::{
 };
 
 mod stamp_sealed {
-    pub trait Sealed {}
-    impl<P: super::Proof<Cycle = super::Pasta>> Sealed for super::Stamp<P> {}
-    impl Sealed for () {}
+    use super::{Aggregate, Compressed, Stamp, StateByte, Uncompressed};
+
+    pub trait Sealed {
+        fn state() -> StateByte
+        where
+            Self: Sized;
+    }
+    impl Sealed for Stamp<Uncompressed> {
+        fn state() -> StateByte {
+            StateByte::Stamped
+        }
+    }
+    impl Sealed for Stamp<Compressed> {
+        fn state() -> StateByte {
+            StateByte::Stamped
+        }
+    }
+    impl Sealed for Aggregate {
+        fn state() -> StateByte {
+            StateByte::Aggregated
+        }
+    }
+    impl Sealed for () {
+        fn state() -> StateByte {
+            StateByte::Stripped
+        }
+    }
 }
 
 /// A bundle carries a [`Stamp`], or `()` when stripped. A stripped bundle's
 /// proof is carried by an aggregate whose [`Stamp::adjuncts`] lists its txid.
 pub trait StampState: stamp_sealed::Sealed {
+    /// Number of other bundles this stamp lists.
+    fn n_adjuncts(&self) -> usize {
+        0
+    }
+
     /// A stamp's `hStampTachyon`. See [`blake2b::stamp_digest`].
     ///
     /// A stripped stamp hashes an empty input.
     fn stamp_digest(&self) -> [u8; 32];
 
     /// The `tachyonBundleState` wire byte for this state.
+    #[must_use]
     fn state_byte() -> StateByte
     where
-        Self: Sized;
+        Self: Sized,
+    {
+        Self::state()
+    }
 
     /// Read the stamp trailer from the consensus wire format.
     ///
@@ -101,10 +134,6 @@ pub trait StampState: stamp_sealed::Sealed {
 impl StampState for () {
     fn stamp_digest(&self) -> [u8; 32] {
         *blake2b::STAMP_DIGEST_EMPTY
-    }
-
-    fn state_byte() -> StateByte {
-        StateByte::Stripped
     }
 
     fn read<R: Read>(_reader: &mut R) -> io::Result<Self> {
@@ -283,7 +312,18 @@ where
     app.verify_compressed(&proof.clone().carry::<Transaction>((bridge, anchor)))
 }
 
-impl<P: Proof<Cycle = Pasta>> StampState for Stamp<P> {
+/// An aggregator publication, listing the other transactions it covers.
+pub type Aggregate =
+    Stamp<ragu::CompressedProof<Profiled<Pasta, Aggregator<HEADER_SIZE>>>, BTreeSet<[u8; 32]>>;
+
+impl<P: Proof> StampState for Stamp<P>
+where
+    Self: stamp_sealed::Sealed,
+{
+    fn n_adjuncts(&self) -> usize {
+        self.adjuncts.len()
+    }
+
     fn stamp_digest(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
@@ -301,10 +341,6 @@ impl<P: Proof<Cycle = Pasta>> StampState for Stamp<P> {
         )
     }
 
-    fn state_byte() -> StateByte {
-        StateByte::Stamped
-    }
-
     fn read<R: Read>(reader: &mut R) -> io::Result<Self> {
         Self::read(reader)
     }
@@ -314,7 +350,10 @@ impl<P: Proof<Cycle = Pasta>> StampState for Stamp<P> {
     }
 }
 
-impl<P: Proof<Cycle = Pasta>> Stamp<P> {
+impl<P: Proof> Stamp<P>
+where
+    Self: stamp_sealed::Sealed,
+{
     /// Read the stamp trailer from the consensus wire format.
     /// The adjunct list has a compactSize prefix. The proof has no prefix:
     /// consensus fixes the proof state, compressed or full, at every point, so
@@ -335,7 +374,7 @@ impl<P: Proof<Cycle = Pasta>> Stamp<P> {
             let n_adjuncts = usize::try_from(read_compactsize(&mut reader)?)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             // Each adjunct and the carrying bundle hold at least a fee change.
-            if n_adjuncts + 1 > WalletRank::num_coeffs() - 1 {
+            if n_adjuncts > WalletRank::num_coeffs() - 2 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "too many adjuncts",
@@ -716,8 +755,8 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 /// decompresses a publication with [`Stamp::decompress`] into a proof under
 /// the aggregator profile. Lifting, merging, unmerging, rerandomizing and
 /// compressing are the same operations under either profile. Stamps in all
-/// four forms can be verified; only standard-profile stamps can be read and
-/// written in a bundle.
+/// four forms can be verified. Both profiles publish compressed proofs on the
+/// wire; only wallet publications can be decompressed.
 ///
 /// Verify every received stamp before extending it. Draw randomness for every
 /// proving call from an unpredictable source.
@@ -740,7 +779,7 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 /// reader can link the stamp to a stamp they saw before it was merged or
 /// lifted.
 #[derive(Clone, Debug)]
-pub struct Stamp<P: Proof> {
+pub struct Stamp<P: Proof, A = BTreeSet<[u8; 32]>> {
     /// The historic pool state for which this stamp is valid.
     pub anchor: Anchor,
 
@@ -752,7 +791,7 @@ pub struct Stamp<P: Proof> {
     ///
     /// [`Self::merge`] and [`Self::unmerge`] write the list. Neither the stamp
     /// proof nor a signature binds it; it enters only `hStampTachyon`.
-    pub adjuncts: BTreeSet<[u8; 32]>,
+    pub adjuncts: A,
 
     /// The stamp's Ragu proof.
     #[debug(skip)]

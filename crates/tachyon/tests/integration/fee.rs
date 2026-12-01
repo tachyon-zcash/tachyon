@@ -26,11 +26,13 @@ use zcash_tachyon::{
 
 use super::fixtures::application;
 use crate::fixtures::{
-    Proved, mock_sighash, mock_txid,
+    Proved,
+    aggregator::{aggregated, aggregator, verify_on},
+    mock_sighash, mock_txid,
     pool::PoolSim,
     wallet::{
-        WalletSim, alice, bob, output_plan, outputs_with_fees, shared_sk, spend_with_fee,
-        spend_with_fee_max_fee_note, zero_action,
+        WalletSim, alice, bob, compressed, output_plan, outputs_with_fees, shared_sk,
+        spend_with_fee, spend_with_fee_max_fee_note, zero_action,
     },
 };
 
@@ -365,7 +367,7 @@ fn verify_rejects_a_fee_descriptor_shared_by_two_covered_bundles() {
         .merge(rng, app, fee_bearing.stamp.clone(), mock_txid(&fee_bearing))
         .unwrap();
 
-    let mut adjunct = fee_bearing.strip();
+    let mut adjunct = compressed(app, &fee_bearing).strip();
     adjunct.fee = aggregate.fee;
     assert_matches!(
         aggregate.verify(rng, app, &sighash, &[&adjunct]),
@@ -406,24 +408,20 @@ fn verify_rejects_a_stamp_without_its_fee() {
 
 #[test]
 fn fee_applies_over_a_fee_bearing_adjunct() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let (_, signed) = spend_with_fee(app);
-    let sighash = mock_sighash(signed.commitment());
-
-    let [(_, adjunct), _, _] = outputs_with_fees(app);
-    let aggregate_stamp = signed.stamp.clone();
-
-    let merged_stamp = aggregate_stamp
-        .merge(rng, app, adjunct.stamp.clone(), mock_txid(&adjunct))
-        .unwrap();
-    let aggregate = Bundle {
-        stamp: merged_stamp,
-        ..signed
-    };
-
-    let stripped = adjunct.strip();
-    aggregate.verify(rng, app, &sighash, &[&stripped]).unwrap();
+    let (_, signed) = spend_with_fee(wallet);
+    let [(_, adjunct), _, _] = outputs_with_fees(wallet);
+    let aggregate = aggregated(app, &signed, &adjunct);
+    verify_on(
+        app,
+        rng,
+        &signed,
+        aggregate,
+        &[&compressed(wallet, &adjunct).strip()],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -520,7 +518,10 @@ fn innocent_seed_merges_and_strips() {
             rng,
             app,
             &mock_sighash(parent.commitment()),
-            &[&adjunct.strip(), &innocent.strip()],
+            &[
+                &compressed(app, &adjunct).strip(),
+                &compressed(app, &innocent).strip(),
+            ],
         )
         .unwrap();
 }

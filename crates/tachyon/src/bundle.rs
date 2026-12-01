@@ -5,19 +5,23 @@
 //!
 //! - `Bundle<Stamp<P>>`: bundle with a stamp, listing the txids of the other
 //!   transactions whose bundles it covers
+//! - `Bundle<Aggregate>`: an aggregator publication listing the other txids it
+//!   covers
 //! - `Bundle<()>`: stamp removed, covered by an aggregate that lists this
 //!   bundle's txid
 //! - [`TachyonBundle`]: enum of the on-wire forms for block items
 //!
 //! # Consensus wire format
 //!
-//! The first byte `tachyonBundleState` selects one of three bundle states:
+//! The first byte `tachyonBundleState` selects the bundle state and, for a
+//! proof stamp, the proof's profile:
 //!
 //! | value         | state         | bundle contents                       |
 //! | ------------- | ------------- | ------------------------------------- |
 //! | `0b0000_0000` | non-tachyon   | no bundle                             |
 //! | `0b0000_0001` | stamped       | bundle with anchor, tachygrams, proof |
 //! | `0b0000_0010` | stripped      | bundle with tachygrams and no proof   |
+//! | `0b0000_0011` | aggregated    | bundle with an aggregator-profile proof |
 //! | `...`         | *reserved*    | *n/a*                                 |
 //!
 //! Any other byte is invalid. Stripped innocents and adjuncts share the same
@@ -37,7 +41,7 @@
 //!
 //! | Name                  | Format               | Description                              |
 //! | --------------------- | -------------------- | ---------------------------------------- |
-//! | `tachyonBundleState`  | u8                   | `0x01` or `0x02`                         |
+//! | `tachyonBundleState`  | u8                   | `0x01`, `0x02` or `0x03`                 |
 //! | `valueBalanceTachyon` | i64                  | net value of tachyon actions and max fee |
 //! | `nActionsTachyon`     | compactsize          | number of tachyon actions                |
 //! | `vActionsTachyon`     | 64 * nActionsTachyon | (cv: 32 bytes, rk: 32 bytes)             |
@@ -69,13 +73,13 @@
 //!
 //! ### Stamp
 //!
-//! When `tachyonBundleState == 1`, the bundle carries a stamp.
+//! When `tachyonBundleState` is `0x01` or `0x03`, the bundle carries a stamp.
 //!
 //! | Name                    | Format                   | Description                                |
 //! | ----------------------- | ------------------------ | ------------------------------------------ |
 //! | `anchorTachyon`         | 32 bytes                 | pool state reference                       |
 //! | `cTachygrams`           | 32 bytes                 | commitment to the covered tachygram union  |
-//! | `nAdjunctsTachyon`      | compactSize              | number of adjuncts, `0` for an autonome    |
+//! | `nAdjunctsTachyon`      | compactSize              | number of adjuncts in either stamped state |
 //! | `vAdjunctsTachyon`      | 32 * nAdjunctsTachyon    | txids of the other covered transactions    |
 //! | `proofTachyon`          | proof type's length      | the Ragu stamp proof                       |
 //!
@@ -111,7 +115,7 @@ use core::{cmp::Ordering, iter, ops::Neg as _};
 use corez::io::{self, Read, Write};
 use derive_more::{Debug, Display, Eq as TotalEq, Error, From, IsVariant, PartialEq, TryInto};
 use ragu::{
-    Rank as _, WalletRank,
+    AcceleratedProver, Application, Rank as _, WalletRank,
     pasta::Pasta,
     udon::{curve::Affine as _, field::Field as _},
 };
@@ -127,7 +131,7 @@ use crate::{
     reddsa, serialization,
     stamp::{
         self, Stamp, StampState,
-        proof::{App, pool},
+        proof::{App, HEADER_SIZE, pool},
     },
     value,
 };
@@ -143,6 +147,9 @@ pub enum StateByte {
     Stamped = 0b0000_0001u8,
     /// Bundle whose stamp was stripped.
     Stripped = 0b0000_0010u8,
+    /// Bundle with a [`Stamp`] carrying an aggregator-profile compressed
+    /// proof.
+    Aggregated = 0b0000_0011u8,
 }
 
 impl From<StateByte> for u8 {
@@ -160,6 +167,7 @@ impl StateByte {
             0b0000_0000u8 => Ok(Self::NoBundle),
             0b0000_0001u8 => Ok(Self::Stamped),
             0b0000_0010u8 => Ok(Self::Stripped),
+            0b0000_0011u8 => Ok(Self::Aggregated),
             _other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid bundle state",
@@ -290,7 +298,7 @@ pub enum VerifyCoverageError {
     #[display("tachygrams are not unique")]
     DuplicateTachygrams,
     /// The covered bundles' tachygrams do not reproduce the stamp's set
-    /// commitment, or number more than one set polynomial has roots. The
+    /// commitment, or number more than one set polynomial can encode. The
     /// stamp does not cover exactly this bundle and these adjuncts as given.
     #[display("tachygrams do not reproduce the set commitment")]
     WrongTachygramSet,
@@ -669,55 +677,20 @@ impl Bundle<Stamp<stamp::Uncompressed>> {
     }
 }
 
-impl<P: stamp::Proof<Cycle = Pasta, Rank = WalletRank>> Bundle<Stamp<P>> {
-    /// Read a stamped bundle, including the combined coverage bound.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid encodings, a wrong state byte, or too many
-    /// actions and adjuncts for one tachygram set polynomial.
-    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        if StateByte::read(&mut reader)? != StateByte::Stamped {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected tachyonBundleState",
-            ));
-        }
-        Self::read_proof_body(reader)
-    }
-
-    fn read_proof_body<R: Read>(reader: R) -> io::Result<Self> {
-        let bundle = Self::read_body(reader)?;
-        if 2 * bundle.actions.len() + bundle.stamp.adjuncts.len() + 1 > WalletRank::num_coeffs() - 1
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "too many adjuncts",
-            ));
-        }
-        Ok(bundle)
-    }
-
-    /// Remove the stamp proof, keeping the fee, fee change and tachygram pairs.
-    ///
-    /// The miner strips the bundle of each transaction an aggregate in its
-    /// block lists. Stripping writes nothing, and the stripped bundle's bytes
-    /// depend on nothing outside it.
-    #[must_use]
-    pub fn strip(self) -> Bundle<()> {
-        self.with_stamp(())
-    }
-
-    /// Whether the stamp lists no adjuncts.
+impl<P: stamp::Proof> Bundle<Stamp<P>>
+where
+    Stamp<P>: StampState,
+{
+    /// Whether this is a wallet stamp listing no adjuncts.
     #[must_use]
     pub fn is_autonome(&self) -> bool {
-        self.stamp.adjuncts.is_empty()
+        Stamp::<P>::state_byte() == StateByte::Stamped && self.stamp.adjuncts.is_empty()
     }
 
-    /// Whether the stamp lists at least one adjunct.
+    /// Whether this is an aggregator stamp or a wallet stamp listing adjuncts.
     #[must_use]
     pub fn is_aggregate(&self) -> bool {
-        !self.stamp.adjuncts.is_empty()
+        !self.is_autonome()
     }
 
     /// Verify that the stamp covers this bundle and the given adjuncts,
@@ -810,7 +783,7 @@ impl<P: stamp::Proof<Cycle = Pasta, Rank = WalletRank>> Bundle<Stamp<P>> {
     pub fn verify_proof<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
-        app: &App<'_>,
+        app: &Application<'_, P::Cycle, P::Rank, HEADER_SIZE, AcceleratedProver>,
         action_digests: &[ActionDigest],
     ) -> Result<bool, ragu::Error> {
         self.stamp
@@ -843,7 +816,7 @@ impl<P: stamp::Proof<Cycle = Pasta, Rank = WalletRank>> Bundle<Stamp<P>> {
     pub fn verify<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
-        app: &App<'_>,
+        app: &Application<'_, P::Cycle, P::Rank, HEADER_SIZE, AcceleratedProver>,
         sighash: &[u8; 32],
         adjuncts: &[&Bundle<()>],
     ) -> Result<TachygramSetCommit, VerificationError> {
@@ -887,6 +860,41 @@ impl<S: StampState> Bundle<S> {
         S: 'static,
     {
         self
+    }
+
+    /// Read a consensus bundle, checking its state byte and trailer.
+    ///
+    /// # Errors
+    /// Returns an error for a different state byte, invalid fields, or
+    /// oversized coverage.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+        if StateByte::read(&mut reader)? != S::state_byte() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected tachyonBundleState",
+            ));
+        }
+        Self::read_after_state(reader)
+    }
+
+    fn read_after_state<R: Read>(reader: R) -> io::Result<Self> {
+        let bundle = Self::read_body(reader)?;
+        if bundle.stamp.n_adjuncts() > WalletRank::num_coeffs() - 2 - 2 * bundle.actions.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many adjuncts",
+            ));
+        }
+        Ok(bundle)
+    }
+
+    /// Remove the stamp, keeping the fee, fee change and tachygram pairs.
+    ///
+    /// A miner strips the bundle of every transaction listed by an aggregate
+    /// in the block. The stripped bundle has no stamp trailer when serialized.
+    #[must_use]
+    pub fn strip(self) -> Bundle<()> {
+        self.with_stamp(())
     }
 
     /// Read everything after the `tachyonBundleState` byte: value balance,
@@ -1093,23 +1101,6 @@ impl<S: StampState> Bundle<S> {
     }
 }
 
-impl Bundle<()> {
-    /// Read a stripped bundle whose stamp trailer is empty.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid encodings or a wrong state byte.
-    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        if StateByte::read(&mut reader)? != StateByte::Stripped {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected tachyonBundleState",
-            ));
-        }
-        Self::read_body(reader)
-    }
-}
-
 /// A Tachyon bundle in one of its valid wire states.
 #[expect(clippy::module_name_repetitions, reason = "intentional name")]
 #[derive(Clone, Debug, From, IsVariant, TryInto)]
@@ -1118,6 +1109,10 @@ pub enum TachyonBundle {
     NoBundle,
     /// A bundle with its own proof (autonome or aggregate).
     Proven(Bundle<Stamp<stamp::Compressed>>),
+    /// A bundle with its own aggregator-published proof (an aggregate, or a
+    /// transaction the aggregator lifted or reduced).
+    #[is_variant(ignore)]
+    Aggregate(Bundle<stamp::Aggregate>),
     /// A bundle with no internal proof (adjunct).
     Adjunct(Bundle<()>),
 }
@@ -1129,6 +1124,11 @@ impl PartialEq for TachyonBundle {
             Self::NoBundle => other.is_no_bundle(),
             Self::Proven(ref bundle) => {
                 other.is_proven()
+                    && bundle.commitment() == other.commitment()
+                    && bundle.auth_digest() == other.auth_digest()
+            },
+            Self::Aggregate(ref bundle) => {
+                other.is_aggregate()
                     && bundle.commitment() == other.commitment()
                     && bundle.auth_digest() == other.auth_digest()
             },
@@ -1159,6 +1159,7 @@ impl TachyonBundle {
         match *self {
             Self::NoBundle => None,
             Self::Proven(ref bundle) => Some(bundle),
+            Self::Aggregate(ref bundle) => Some(bundle),
             Self::Adjunct(ref bundle) => Some(bundle),
         }
     }
@@ -1167,20 +1168,21 @@ impl TachyonBundle {
     /// on the `tachyonBundleState` byte.
     ///
     /// Decodes `0x00` (non-tachyon) as [`Self::NoBundle`], `0x01` as a
-    /// stamped bundle, and `0x02` as a stripped bundle;
-    /// rejects any other byte.
+    /// wallet-stamped bundle, `0x02` as a stripped bundle and `0x03` as an
+    /// aggregator-stamped bundle; rejects any other byte.
     ///
     /// # Errors
     ///
     /// Returns an error if reading fails, the state byte is none of those
-    /// three, or any component is not a canonical encoding.
+    /// four, or any component is not a canonical encoding.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let state = StateByte::read(&mut reader)?;
 
         Ok(match state {
             StateByte::NoBundle => Self::NoBundle,
-            StateByte::Stamped => Self::Proven(Bundle::read_proof_body(&mut reader)?),
-            StateByte::Stripped => Self::Adjunct(Bundle::read_body(&mut reader)?),
+            StateByte::Stamped => Self::Proven(Bundle::read_after_state(&mut reader)?),
+            StateByte::Stripped => Self::Adjunct(Bundle::read_after_state(&mut reader)?),
+            StateByte::Aggregated => Self::Aggregate(Bundle::read_after_state(&mut reader)?),
         })
     }
 
@@ -1195,6 +1197,7 @@ impl TachyonBundle {
         match *self {
             Self::NoBundle => StateByte::NoBundle.write(writer),
             Self::Proven(ref stamped) => stamped.write(writer),
+            Self::Aggregate(ref stamped) => stamped.write(writer),
             Self::Adjunct(ref stamped) => stamped.write(writer),
         }
     }
@@ -1207,6 +1210,7 @@ impl TachyonBundle {
         match *self {
             Self::NoBundle => *blake2b::AUTH_DIGEST_NO_BUNDLE,
             Self::Proven(ref stamped) => stamped.auth_digest(),
+            Self::Aggregate(ref stamped) => stamped.auth_digest(),
             Self::Adjunct(ref stamped) => stamped.auth_digest(),
         }
     }
@@ -1219,6 +1223,7 @@ impl TachyonBundle {
         match *self {
             Self::NoBundle => *blake2b::COMMIT_NO_BUNDLE,
             Self::Proven(ref stamped) => stamped.commitment(),
+            Self::Aggregate(ref stamped) => stamped.commitment(),
             Self::Adjunct(ref stamped) => stamped.commitment(),
         }
     }
@@ -1230,6 +1235,7 @@ impl TachyonBundle {
         match *self {
             Self::NoBundle => false,
             Self::Proven(ref stamped) => stamped.is_aggregate(),
+            Self::Aggregate(ref _stamped) => true,
             Self::Adjunct(ref _stamped) => false,
         }
     }
@@ -1241,6 +1247,7 @@ impl TachyonBundle {
         match *self {
             Self::NoBundle => false,
             Self::Proven(ref stamped) => stamped.is_autonome(),
+            Self::Aggregate(ref _stamped) => false,
             Self::Adjunct(ref _stamped) => false,
         }
     }

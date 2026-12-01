@@ -185,7 +185,7 @@ pub fn stamp_proof_digest(anchor: [u8; 32], tachygram_set: [u8; 32], proof: &[u8
     })
 }
 
-/// `hStampTachyon` for a stamp.
+/// `hStampTachyon` for a wallet or aggregator stamp.
 ///
 /// $$
 ///   \text{BLAKE2b-256}_\texttt{Tachyon-Stamp}(

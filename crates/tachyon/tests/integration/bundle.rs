@@ -33,11 +33,12 @@ use zcash_tachyon::{
 
 use super::fixtures::application;
 use crate::fixtures::{
+    aggregator::{aggregated, aggregator, import_span, imported, publication, verify_on},
     mock_sighash, mock_txid,
     pool::PoolSim,
     wallet::{
-        WalletSim, alice, compressed, entry_spends, lifted, merged, output_plan, random_action,
-        shared_sk, spend, zero_action,
+        WalletSim, alice, compressed, entry_spends, lifted, output_plan, random_action, shared_sk,
+        spend, zero_action,
     },
 };
 
@@ -372,36 +373,37 @@ fn duplicated_spend_cannot_inflate() {
 
 #[test]
 fn based_aggregate_with_two_adjuncts() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let [(_, autonome_a), (_, autonome_b), (_, mut becomes_based)] = entry_spends(app);
-
+    let [(_, autonome_a), (_, autonome_b), (_, becomes_based)] = entry_spends(wallet);
     let sighash = mock_sighash(becomes_based.commitment());
 
-    let innocent_stamp = merged(app, &autonome_a, &autonome_b).stamp;
+    let innocent = aggregated(app, &autonome_a, &autonome_b);
     let (txid_a, txid_b) = (mock_txid(&autonome_a), mock_txid(&autonome_b));
-    assert_eq!(innocent_stamp.adjuncts, BTreeSet::from([txid_b]));
-
-    let based_stamp = becomes_based
-        .stamp
-        .merge(rng, app, innocent_stamp, txid_a)
+    assert_eq!(innocent.adjuncts, BTreeSet::from([txid_b]));
+    let aggregate = imported(app, &becomes_based)
+        .merge(rng, app, innocent, txid_a)
         .unwrap();
+    let based = publication(
+        &becomes_based,
+        aggregate
+            .rerandomize(rng, app)
+            .unwrap()
+            .compress(rng, app)
+            .unwrap(),
+    );
 
-    becomes_based.stamp = based_stamp;
-
-    let adjunct_a = autonome_a.strip();
-    let adjunct_b = autonome_b.strip();
+    let adjunct_a = compressed(wallet, &autonome_a).strip();
+    let adjunct_b = compressed(wallet, &autonome_b).strip();
     let adjuncts = [&adjunct_a, &adjunct_b];
 
-    assert!(becomes_based.is_aggregate());
-    assert_eq!(
-        becomes_based.stamp.adjuncts,
-        BTreeSet::from([txid_a, txid_b])
-    );
-    becomes_based.verify(rng, app, &sighash, &adjuncts).unwrap();
+    assert!(TachyonBundle::from(based.clone()).is_aggregate());
+    assert_eq!(based.stamp.adjuncts, BTreeSet::from([txid_a, txid_b]));
+    based.verify(rng, app, &sighash, &adjuncts).unwrap();
 
     {
-        let mut edited = becomes_based.clone();
+        let mut edited = based.clone();
         let mut adjunct = adjunct_a.clone();
         mem::swap(
             &mut edited.actions[0].tachygrams.1,
@@ -413,7 +415,7 @@ fn based_aggregate_with_two_adjuncts() {
         );
     }
     {
-        let mut edited = becomes_based.clone();
+        let mut edited = based.clone();
         let mut adjunct = adjunct_a.clone();
         mem::swap(&mut edited.fee_auth, &mut adjunct.fee_auth);
         assert_matches!(
@@ -423,13 +425,13 @@ fn based_aggregate_with_two_adjuncts() {
     }
 
     assert_matches!(
-        becomes_based.verify(rng, app, &sighash, &adjuncts[..1]),
+        based.verify(rng, app, &sighash, &adjuncts[..1]),
         Err(VerificationError::Coverage(
             VerifyCoverageError::WrongTachygramSet
         ))
     );
     assert_matches!(
-        becomes_based.verify(rng, app, &sighash, &[&adjunct_a, &adjunct_b, &adjunct_a]),
+        based.verify(rng, app, &sighash, &[&adjunct_a, &adjunct_b, &adjunct_a]),
         Err(VerificationError::Coverage(
             VerifyCoverageError::DuplicateActions
         ))
@@ -907,14 +909,26 @@ fn bundles_round_trip_at_action_count_limits() {
 fn bundle_state_mismatches_are_rejected() {
     let app = &application();
 
-    let buf: &[u8] = &[0x03];
-    for err in [
-        Bundle::<Stamp<stamp::Uncompressed>>::read(buf).unwrap_err(),
-        Bundle::<()>::read(buf).unwrap_err(),
-        TachyonBundle::read(buf).unwrap_err(),
-    ] {
+    for tag in 4..=u8::MAX {
+        let bytes = [tag, 0x7b];
+        let mut reader = bytes.as_slice();
+        let err = TachyonBundle::read(&mut reader).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(err.to_string(), "invalid bundle state");
+        assert_eq!(reader, [0x7b]);
+    }
+    let wrong_state = |result: io::Result<()>| result.unwrap_err().to_string();
+    for tag in [0, 1, 3] {
+        assert_eq!(
+            wrong_state(Bundle::<()>::read(&[tag][..]).map(drop)),
+            "unexpected tachyonBundleState"
+        );
+    }
+    for tag in [0, 1, 2] {
+        assert_eq!(
+            wrong_state(Bundle::<Aggregate>::read(&[tag][..],).map(drop)),
+            "unexpected tachyonBundleState"
+        );
     }
 
     assert!(TachyonBundle::read(&[0x00][..]).unwrap().is_no_bundle());
@@ -938,6 +952,20 @@ fn bundle_state_mismatches_are_rejected() {
     Bundle::<Stamp<stamp::Compressed>>::try_from(TachyonBundle::from(adjunct)).unwrap_err();
 }
 
+fn round_trip_block(bundle: &TachyonBundle, tag: bundle::StateByte) -> TachyonBundle {
+    let mut bytes = Vec::new();
+    bundle.write(&mut bytes).unwrap();
+    assert_eq!(bytes[0], u8::from(tag));
+    bytes.push(0x7b);
+    let mut reader = bytes.as_slice();
+    let decoded = TachyonBundle::read(&mut reader).unwrap();
+    assert_eq!(reader, [0x7b]);
+    let mut encoded = Vec::new();
+    decoded.write(&mut encoded).unwrap();
+    assert_eq!(encoded, bytes[..bytes.len() - 1]);
+    decoded
+}
+
 #[test]
 fn auth_digest_invariants() {
     let app = &application();
@@ -945,12 +973,18 @@ fn auth_digest_invariants() {
     let (_, stamped) = spend(app);
     let (commitment, auth_digest) = (stamped.commitment(), stamped.auth_digest());
     let stripped = stamped.clone().strip();
-    // Set by hand so that only the list differs from `stamped`. A merge would
-    // also change the proof and the tachygram set.
-    let mut aggregate_a = stamped.clone();
+    // Replacing the stamp changes the proof and state byte. The two aggregates
+    // differ from one another only in their lists.
+    let agg = aggregator();
+    let work = imported(&agg, &spend(app).1);
+    let mut aggregate_a = stamped.clone().with_stamp(
+        work.rerandomize(rng, &agg)
+            .unwrap()
+            .compress(rng, &agg)
+            .unwrap(),
+    );
     aggregate_a.stamp.adjuncts.insert(mock_txid(&stripped));
-    let mut aggregate_b = stamped.clone();
-    aggregate_b.stamp.adjuncts.insert(mock_txid(&stripped));
+    let mut aggregate_b = aggregate_a.clone();
     aggregate_b.stamp.adjuncts.insert([0x11u8; 32]);
     assert_eq!(stripped.commitment(), commitment);
     assert_ne!(stripped.auth_digest(), auth_digest);
@@ -969,6 +1003,10 @@ fn auth_digest_invariants() {
     }
 
     assert_ne!(aggregate_a.auth_digest(), aggregate_b.auth_digest());
+    for aggregate in [&aggregate_a, &aggregate_b] {
+        assert_eq!(aggregate.commitment(), commitment);
+        assert_ne!(aggregate.auth_digest(), auth_digest);
+    }
     let mut fee = stamped.clone();
     fee.fee.v_fee = value::Positive::try_from(u64::from(stamped.fee.v_fee) + 1).unwrap();
     let mut pair = stamped.clone();
@@ -985,17 +1023,7 @@ fn auth_digest_invariants() {
     proof.stamp.proof = alice(app).1.stamp.proof;
     let mut fee_change = stamped;
     fee_change.fee_auth = Tachygram::random(rng);
-    for edited in [
-        aggregate_a,
-        aggregate_b,
-        fee,
-        pair,
-        flipped,
-        anchor,
-        tachygram_set,
-        proof,
-        fee_change,
-    ] {
+    for edited in [fee, pair, flipped, anchor, tachygram_set, proof, fee_change] {
         assert_eq!(edited.commitment(), commitment);
         assert_ne!(edited.auth_digest(), auth_digest);
     }
@@ -1056,7 +1084,7 @@ fn read_bounds_the_action_count() {
 }
 
 #[test]
-fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
+fn legacy_wallet_adjunct_list_round_trips_and_rejects_noncanonical_lists() {
     let app = &application();
     let (_, alice) = alice(app);
     let mut empty = Vec::new();
@@ -1156,6 +1184,84 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
 }
 
 #[test]
+fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
+    let app = &application();
+    let wallet_body = alice(app).1;
+    let agg = aggregator();
+    let rng = &mut StdRng::seed_from_u64(94);
+    let alice = compressed(app, &wallet_body).with_stamp(
+        imported(&agg, &wallet_body)
+            .rerandomize(rng, &agg)
+            .unwrap()
+            .compress(rng, &agg)
+            .unwrap(),
+    );
+    let mut empty = Vec::new();
+    alice.write(&mut empty).unwrap();
+    let (low, high) = ([0x11u8; 32], [0x22u8; 32]);
+    let mut bundle = alice.clone();
+    bundle.stamp.adjuncts.extend([low, high]);
+    let mut buf = Vec::new();
+    bundle.write(&mut buf).unwrap();
+    let decoded = Bundle::<Aggregate>::read(&*buf).unwrap();
+    assert_eq!(decoded.stamp.adjuncts, bundle.stamp.adjuncts);
+    assert_eq!(decoded.auth_digest(), bundle.auth_digest());
+    assert!(TachyonBundle::from(decoded).is_aggregate());
+
+    let proof_len = alice.stamp.proof.to_bytes().unwrap().len();
+    let list_end = buf.len() - proof_len;
+    let list = list_end - low.len() - high.len()..list_end;
+    assert_eq!(&buf[list.clone()], [low, high].concat());
+    for edited_list in [[high, low].concat(), [low, low].concat()] {
+        let mut edited = buf.clone();
+        edited[list.clone()].copy_from_slice(&edited_list);
+        for err in [
+            Bundle::<Aggregate>::read(&*edited).unwrap_err(),
+            TachyonBundle::read(&*edited).unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(err.to_string(), "adjunct txids are not strictly ascending");
+        }
+    }
+
+    let count_at = empty.len() - proof_len - 1;
+    assert_eq!(empty[count_at], 0);
+    let most = WalletRank::num_coeffs() - 2 - 2 * alice.actions.len();
+    for n_adjuncts in [most, most + 1] {
+        let mut bytes = empty[..count_at].to_vec();
+        CompactSize::try_from(n_adjuncts)
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        for err in [
+            Bundle::<Aggregate>::read(&*bytes).unwrap_err(),
+            TachyonBundle::read(&*bytes).unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
+
+    // The combined cap is checked only after a complete, valid trailer.
+    let mut oversized = alice.clone();
+    oversized.stamp.adjuncts = (0..=most)
+        .map(|i| {
+            let mut txid = [0u8; 32];
+            txid[..8].copy_from_slice(&u64::try_from(i).unwrap().to_le_bytes());
+            txid
+        })
+        .collect();
+    let mut complete = Vec::new();
+    oversized.write(&mut complete).unwrap();
+    for overcap_error in [
+        Bundle::<Aggregate>::read(&*complete).unwrap_err(),
+        TachyonBundle::read(&*complete).unwrap_err(),
+    ] {
+        assert_eq!(overcap_error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(overcap_error.to_string(), "too many adjuncts");
+    }
+}
+
+#[test]
 fn read_rejects_an_identity_tachygram_set() {
     let app = &application();
     let (_, mut bundle) = spend(app);
@@ -1174,8 +1280,17 @@ fn read_rejects_an_identity_tachygram_set() {
 #[test]
 fn verify_covered_bounds_the_covered_tachygrams() {
     let app = &application();
-    let (_, bundle) = alice(app);
-    let adjunct = bundle.clone().strip();
+    let (_, host) = alice(app);
+    let adjunct = compressed(app, &host).strip();
+    let agg = aggregator();
+    let mut rng = StdRng::seed_from_u64(95);
+    let bundle = compressed(app, &host).with_stamp(
+        imported(&agg, &host)
+            .rerandomize(&mut rng, &agg)
+            .unwrap()
+            .compress(&mut rng, &agg)
+            .unwrap(),
+    );
     // Two bundles' fee changes leave room for this many actions' pairs.
     let most = (WalletRank::num_coeffs() - 3) / 2;
     for (n_actions, expected) in [
@@ -1414,13 +1529,19 @@ fn bundle_lift_preserves_coverage() {
     unchanged_stamp.write(&mut unchanged_stamp_bytes).unwrap();
     assert_eq!(unchanged_stamp_bytes, stamp_bytes);
     let mut body_before = Vec::new();
-    bundle.clone().strip().write(&mut body_before).unwrap();
+    compressed(app, &bundle)
+        .strip()
+        .write(&mut body_before)
+        .unwrap();
 
     let span = pool.anchor_span(app, BlockHeight(1)..=BlockHeight(2));
 
     let lifted = bundle.lift(rng, app, vec![span]).unwrap();
     let mut body_after = Vec::new();
-    lifted.clone().strip().write(&mut body_after).unwrap();
+    compressed(app, &lifted)
+        .strip()
+        .write(&mut body_after)
+        .unwrap();
     assert_eq!(body_after, body_before);
 
     assert_eq!(lifted.stamp.anchor, pool.block(BlockHeight(2)).anchor());
@@ -1431,63 +1552,50 @@ fn bundle_lift_preserves_coverage() {
 
 #[test]
 fn bundle_lift_over_an_aggregate() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
     let pool = PoolSim::shared();
     let epoch1 = EpochIndex::new(1);
-    let [(_, autonome_a), (_, autonome_b), _] = entry_spends(app);
-    let (_, zero) = zero_action(app, pool.entry_anchor(epoch1));
+    let [(_, autonome_a), (_, autonome_b), _] = entry_spends(wallet);
+    let (_, zero) = zero_action(wallet, pool.entry_anchor(epoch1));
+    let sighash = mock_sighash(zero.commitment());
 
-    let seed = zero.stamp.clone();
-    let adjunct_stamp = merged(app, &autonome_a, &autonome_b).stamp;
-    let innocent = Bundle {
-        stamp: seed
-            .merge(rng, app, adjunct_stamp, mock_txid(&autonome_a))
-            .unwrap(),
-        ..zero
-    };
-    assert_eq!(
-        innocent.stamp.adjuncts,
-        BTreeSet::from([mock_txid(&autonome_a), mock_txid(&autonome_b)])
-    );
-
-    let adjunct_a = autonome_a.strip();
-    let adjunct_b = autonome_b.strip();
-    innocent
-        .verify(
+    let innocent = imported(app, &zero)
+        .merge(
             rng,
             app,
-            &mock_sighash(innocent.commitment()),
-            &[&adjunct_a, &adjunct_b],
+            aggregated(app, &autonome_a, &autonome_b),
+            mock_txid(&autonome_a),
         )
         .unwrap();
-    let adjunct_txids = innocent.stamp.adjuncts.clone();
+    let adjunct_txids = BTreeSet::from([mock_txid(&autonome_a), mock_txid(&autonome_b)]);
+    assert_eq!(innocent.adjuncts, adjunct_txids);
+    let adjunct_a = compressed(wallet, &autonome_a).strip();
+    let adjunct_b = compressed(wallet, &autonome_b).strip();
+    verify_on(app, rng, &zero, innocent.clone(), &[&adjunct_a, &adjunct_b]).unwrap();
 
     let first = epoch1.first_block();
-    let span = pool.anchor_span(app, first..=first);
-
+    let span = import_span(rng, app, pool, first, first);
     let lifted = innocent.lift(rng, app, vec![span]).unwrap();
+    assert_eq!(lifted.anchor, pool.block(first).anchor());
+    assert_eq!(lifted.adjuncts, adjunct_txids);
 
-    assert_eq!(lifted.stamp.anchor, pool.block(first).anchor());
-    assert_eq!(lifted.stamp.adjuncts, adjunct_txids);
-
-    let (digests, tachygram_set) = lifted.verify_covered(&[&adjunct_a, &adjunct_b]).unwrap();
-    assert_eq!(tachygram_set, lifted.stamp.tachygram_set);
-    assert!(lifted.verify_proof(rng, app, &digests).unwrap());
-
-    let mut bytes = Vec::new();
-    lifted.write(&mut bytes).unwrap();
-    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
-    assert!(decoded.verify_proof(rng, app, &digests).unwrap());
-    let compressed = decoded
-        .stamp
-        .rerandomize(rng, app)
-        .unwrap()
-        .compress(rng, app)
+    let published = publication(
+        &zero,
+        lifted
+            .rerandomize(rng, app)
+            .unwrap()
+            .compress(rng, app)
+            .unwrap(),
+    );
+    let decoded = Bundle::<Aggregate>::try_from(round_trip_block(
+        &TachyonBundle::from(published),
+        bundle::StateByte::Aggregated,
+    ))
+    .unwrap();
+    assert_eq!(decoded.stamp.adjuncts, adjunct_txids);
+    decoded
+        .verify(rng, app, &sighash, &[&adjunct_a, &adjunct_b])
         .unwrap();
-    bytes.clear();
-    compressed.write(&mut bytes).unwrap();
-    let decoded_stamp = Stamp::<stamp::Compressed>::read(&*bytes).unwrap();
-    assert_eq!(decoded_stamp.adjuncts, adjunct_txids);
-    assert!(decoded_stamp.verify_proof(rng, app, digests).unwrap());
 }
