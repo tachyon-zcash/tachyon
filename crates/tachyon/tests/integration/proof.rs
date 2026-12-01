@@ -89,7 +89,8 @@ fn spendable_init_rejects_tg_absent() {
                 Anchor::default(),
                 &[absent_tg],
                 EpochIndex::new(0),
-            ),
+            )
+            .unwrap(),
             nf_header,
             app.bootstrap_proof().clone().carry::<()>(()),
         )
@@ -116,7 +117,7 @@ fn unspent_fuse_joins_only_adjacent_matching_segments() {
         .fuse(
             rng,
             pool::UnspentFuse,
-            witness::unspent_fuse((*first.data(), *third.data()), &[nf0], &[nf2]),
+            witness::unspent_fuse((*first.data(), *third.data()), &[nf0], &[nf2]).unwrap(),
             first,
             third,
         )
@@ -131,8 +132,9 @@ fn unspent_fuse_joins_only_adjacent_matching_segments() {
             pool::UnspentFuse,
             {
                 let mut witness =
-                    witness::unspent_fuse((*left.data(), *right.data()), &[nf0, nf1], &[nf2, nf3]);
-                witness.0 = NfSeqPoly::new(EpochIndex::new(2), &[nf2, nf3]);
+                    witness::unspent_fuse((*left.data(), *right.data()), &[nf0, nf1], &[nf2, nf3])
+                        .unwrap();
+                witness.0 = NfSeqPoly::new(EpochIndex::new(2), &[nf2, nf3]).unwrap();
                 witness
             },
             left.clone(),
@@ -149,7 +151,7 @@ fn unspent_fuse_joins_only_adjacent_matching_segments() {
     );
     assert_eq!(
         fused.commitments()[0],
-        EqAffine::from(NfSeqPoly::new(EpochIndex::new(0), &nf).commit())
+        EqAffine::from(NfSeqPoly::new(EpochIndex::new(0), &nf).unwrap().commit())
     );
     assert!(app.verify_uncompressed(&fused, rng).unwrap());
 }
@@ -169,7 +171,13 @@ fn anchor_span_holds_the_anchors_its_folds_produce() {
     assert_eq!(anchor_end, pool.block(BlockHeight(2)).anchor());
     assert_eq!(
         span.commitments()[0],
-        EqAffine::from(AnchorSetPoly::from_iter(members).commit())
+        EqAffine::from(
+            members
+                .into_iter()
+                .collect::<Result<AnchorSetPoly, _>>()
+                .unwrap()
+                .commit()
+        )
     );
     assert!(app.verify_uncompressed(&span, &mut *rng).unwrap());
 }
@@ -186,7 +194,7 @@ fn transaction_lift_accepts_only_anchors_the_span_holds() {
     let fork = anchor_start
         .next_stamp(
             BlockHeight(1).epoch(),
-            &TachygramSetPoly::from_iter([Tachygram::random(rng)]).commit(),
+            &TachygramSetPoly::from(Tachygram::random(rng)).commit(),
         )
         .unwrap();
 
@@ -230,7 +238,10 @@ fn transaction_lift_accepts_only_anchors_the_span_holds() {
                 transaction::TransactionLift,
                 witness::transaction_lift(
                     (*transaction_pcd.data(), *span.data()),
-                    ActionSetPoly::from_iter(digests),
+                    digests
+                        .into_iter()
+                        .collect::<Result<ActionSetPoly, _>>()
+                        .unwrap(),
                 ),
                 transaction_pcd,
                 span.clone(),
@@ -263,12 +274,12 @@ fn anchor_span_fuse_rejects_invalid_compositions() {
         .1
         .next_stamp(
             BlockHeight(2).epoch(),
-            &TachygramSetPoly::from_iter([Tachygram::random(rng)]).commit(),
+            &TachygramSetPoly::from(Tachygram::random(rng)).commit(),
         )
         .unwrap();
     for (fuse_witness, (first, second), expected) in vec![
         (
-            witness::anchor_span_fuse((*left.data(), *right.data()), &left_members, &[]),
+            witness::anchor_span_fuse((*left.data(), *right.data()), &left_members, &[]).unwrap(),
             (left.clone(), right.clone()),
             "a combined set missing the right half",
         ),
@@ -281,12 +292,14 @@ fn anchor_span_fuse_rejects_invalid_compositions() {
                     .copied()
                     .chain([fork])
                     .collect::<Vec<_>>(),
-            ),
+            )
+            .unwrap(),
             (left.clone(), right.clone()),
             "a combined set with an extra member",
         ),
         (
-            witness::anchor_span_fuse((*right.data(), *left.data()), &right_members, &left_members),
+            witness::anchor_span_fuse((*right.data(), *left.data()), &right_members, &left_members)
+                .unwrap(),
             (right, left),
             "spans fused in the wrong order",
         ),
@@ -462,7 +475,7 @@ fn spend_action_commits_to_the_plan_and_the_nullifier_pair() {
         (
             {
                 let mut witness = valid.clone();
-                witness.3 = TachygramSetPoly::from_iter([Tachygram::random(rng)]);
+                witness.3 = TachygramSetPoly::from(Tachygram::random(rng));
                 witness
             },
             "a substituted tachygram set",
@@ -505,20 +518,20 @@ fn spend_action_commits_to_the_plan_and_the_nullifier_pair() {
     assert_eq!(
         action_commit,
         EqAffine::from(
-            ActionSetPoly::from_iter([plan.digest((
+            ActionSetPoly::from(plan.digest((
                 Tachygram::from(mk.derive_nullifier(spend_epoch)),
                 Tachygram::from(mk.derive_nullifier(spend_epoch.next().unwrap()))
-            ))])
+            )))
             .commit()
         )
     );
     assert_eq!(
         tachygram_commit,
         EqAffine::from(
-            TachygramSetPoly::from_iter([
+            TachygramSetPoly::from((
                 Tachygram::from(mk.derive_nullifier(spend_epoch)),
                 Tachygram::from(mk.derive_nullifier(spend_epoch.next().unwrap())),
-            ])
+            ))
             .commit()
         )
     );
@@ -574,7 +587,8 @@ fn unspent_bind_rejects_a_forged_member() {
         (*unspent.data(), *range.data()),
         &user.covering_window(&note, &range),
         &[forged_nf],
-    );
+    )
+    .unwrap();
 
     let (forged, ()) = app
         .fuse(rng, pool::UnspentBind, witness, unspent, range)
@@ -608,11 +622,14 @@ fn unspent_bind_window_may_end_at_the_final_epoch() {
         (synthetic_unspent, *range.data()),
         &user.covering_window(&note, &range),
         &elapsed,
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         complement_seq.commit(),
-        NfSeqPoly::new(epoch_end, &[mk.derive_nullifier(epoch_end)]).commit()
+        NfSeqPoly::new(epoch_end, &[mk.derive_nullifier(epoch_end)])
+            .unwrap()
+            .commit()
     );
     assert!(app.verify_uncompressed(&range, &mut *rng).unwrap());
 }
@@ -638,7 +655,8 @@ fn unspent_bind_rejects_mismatched_sequences() {
         (*unspent.data(), *range.data()),
         &user.covering_window(&note, &range),
         &elapsed,
-    );
+    )
+    .unwrap();
 
     for (bind_range, bind_witness, expected) in vec![
         (
@@ -647,7 +665,8 @@ fn unspent_bind_rejects_mismatched_sequences() {
                 (*unspent.data(), *range.data()),
                 &user.covering_window(&other, &range),
                 &elapsed,
-            ),
+            )
+            .unwrap(),
             "a derivation of another note",
         ),
         (
@@ -657,7 +676,8 @@ fn unspent_bind_rejects_mismatched_sequences() {
                 witness.0 = NfSeqPoly::new(
                     EpochIndex::new(0),
                     &[mk.derive_nullifier(EpochIndex::new(0))],
-                );
+                )
+                .unwrap();
                 witness
             },
             "an elapsed sequence outside the range",
@@ -669,7 +689,8 @@ fn unspent_bind_rejects_mismatched_sequences() {
                 witness.0 = NfSeqPoly::new(
                     EpochIndex::new(1),
                     &[Nullifier::from(Fp::random(|bytes| rng.fill_bytes(bytes)))],
-                );
+                )
+                .unwrap();
                 witness
             },
             "an elapsed sequence with a foreign nullifier",
@@ -678,7 +699,7 @@ fn unspent_bind_rejects_mismatched_sequences() {
             later,
             {
                 let mut witness = honest;
-                witness.0 = NfSeqPoly::new(EpochIndex::new(64), &[]);
+                witness.0 = NfSeqPoly::new(EpochIndex::new(64), &[]).unwrap();
                 witness
             },
             "an empty elapsed sequence",
@@ -720,8 +741,9 @@ fn unspent_bind_rejects_uncovered_end() {
         (*unspent.data(), *range.data()),
         &user.covering_window(&note, &range),
         &[],
-    );
-    witness.0 = NfSeqPoly::new(EpochIndex::new(0), &[]);
+    )
+    .unwrap();
+    witness.0 = NfSeqPoly::new(EpochIndex::new(0), &[]).unwrap();
 
     let (forged, ()) = app
         .fuse(rng, pool::UnspentBind, witness, unspent, range)
@@ -880,7 +902,8 @@ fn nullifier_fuse_rejects_unjoinable_ranges() {
             (*left.data(), *right.data()),
             &user.covering_window(&note, &left),
             &user.covering_window(&right_note, &right),
-        );
+        )
+        .unwrap();
         let (forged, ()) = app
             .fuse(rng, delegation::NullifierFuse, fuse_witness, left, right)
             .unwrap();
@@ -963,7 +986,7 @@ fn output_action_commits_to_the_plan_and_the_note_pair() {
         (
             {
                 let mut witness = valid.clone();
-                witness.3 = TachygramSetPoly::from_iter([Tachygram::random(rng)]);
+                witness.3 = TachygramSetPoly::from(Tachygram::random(rng));
                 witness
             },
             "a substituted tachygram set",
@@ -1007,9 +1030,9 @@ fn output_action_commits_to_the_plan_and_the_note_pair() {
     assert_eq!(
         pcd.commitments()[..2],
         [
-            EqAffine::from(ActionSetPoly::from_iter([plan.digest(pair)]).commit()),
+            EqAffine::from(ActionSetPoly::from(plan.digest(pair)).commit()),
             EqAffine::from(
-                TachygramSetPoly::from_iter([Tachygram::from(note.commitment()), pad]).commit()
+                TachygramSetPoly::from((Tachygram::from(note.commitment()), pad)).commit()
             ),
         ]
     );
@@ -1040,7 +1063,8 @@ fn nullifier_fuse_concatenates_adjacent_windows() {
         (*left.data(), *right.data()),
         &members[..16],
         &members[16..],
-    );
+    )
+    .unwrap();
 
     let wrong_members: Vec<Nullifier> =
         iter::repeat_with(|| Nullifier::from(Fp::random(|bytes| rng.fill_bytes(bytes))))
@@ -1050,7 +1074,7 @@ fn nullifier_fuse_concatenates_adjacent_windows() {
         .fuse(
             rng,
             delegation::NullifierFuse,
-            witness::nullifier_fuse((*left.data(), *right.data()), &wrong_members, &[]),
+            witness::nullifier_fuse((*left.data(), *right.data()), &wrong_members, &[]).unwrap(),
             left.clone(),
             right.clone(),
         )
@@ -1066,7 +1090,11 @@ fn nullifier_fuse_concatenates_adjacent_windows() {
     );
     assert_eq!(
         merged.commitments()[0],
-        EqAffine::from(NfSeqPoly::new(EpochIndex::new(0), &members).commit())
+        EqAffine::from(
+            NfSeqPoly::new(EpochIndex::new(0), &members)
+                .unwrap()
+                .commit()
+        )
     );
     assert!(app.verify_uncompressed(&merged, rng).unwrap());
 }
@@ -1087,12 +1115,14 @@ fn unspent_bind_rejects_a_wrong_epoch_member() {
     let complement_seq = NfSeqPoly::new(
         EpochIndex::new(0),
         &[mk.derive_nullifier(EpochIndex::new(0))],
-    );
+    )
+    .unwrap();
     let mut witness = witness::unspent_bind(
         (*unspent.data(), *range.data()),
         &user.covering_window(&note, &range),
         &[nf(epoch1)],
-    );
+    )
+    .unwrap();
     witness.0 = complement_seq;
     let (forged, ()) = app
         .fuse(rng, pool::UnspentBind, witness, unspent, range)

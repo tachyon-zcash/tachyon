@@ -536,12 +536,33 @@ fn unmerge_binds_its_sets() {
         .iter()
         .flat_map(|action| <[Tachygram; 2]>::from(action.tachygrams))
         .chain([bob.fee_auth]);
-    let alice_bob_tachygrams: TachygramSetPoly =
-        alice_members.clone().chain(bob_members.clone()).collect();
-    let alice_actions: ActionSetPoly = alice.verify_covered(&[]).unwrap().0.into_iter().collect();
-    let alice_tachygrams: TachygramSetPoly = alice_members.clone().collect();
-    let bob_actions: ActionSetPoly = bob.verify_covered(&[]).unwrap().0.into_iter().collect();
-    let bob_tachygrams: TachygramSetPoly = bob_members.clone().collect();
+    let alice_bob_tachygrams = alice_members
+        .clone()
+        .chain(bob_members.clone())
+        .collect::<Result<TachygramSetPoly, _>>()
+        .unwrap();
+    let alice_actions = alice
+        .verify_covered(&[])
+        .unwrap()
+        .0
+        .into_iter()
+        .collect::<Result<ActionSetPoly, _>>()
+        .unwrap();
+    let alice_tachygrams = alice_members
+        .clone()
+        .collect::<Result<TachygramSetPoly, _>>()
+        .unwrap();
+    let bob_actions = bob
+        .verify_covered(&[])
+        .unwrap()
+        .0
+        .into_iter()
+        .collect::<Result<ActionSetPoly, _>>()
+        .unwrap();
+    let bob_tachygrams = bob_members
+        .clone()
+        .collect::<Result<TachygramSetPoly, _>>()
+        .unwrap();
     let dividend_header = (
         app.bridge_hash(alice_bob_tachygrams.commit().into())
             .unwrap()
@@ -576,7 +597,8 @@ fn unmerge_binds_its_sets() {
                 corrupt.1 = alice_members
                     .filter(|&tachygram| tachygram != dropped)
                     .chain(bob_members.take(1))
-                    .collect();
+                    .collect::<Result<_, _>>()
+                    .unwrap();
                 corrupt
             },
             "a quotient tachygram set with a swapped member",

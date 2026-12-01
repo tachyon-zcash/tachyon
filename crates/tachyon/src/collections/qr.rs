@@ -32,7 +32,7 @@ extern crate alloc;
 use alloc::{vec, vec::Vec};
 
 use ragu::{
-    Polynomial, WalletRank, fft, ifft,
+    fft, ifft,
     udon::{
         field::Field as _,
         polynomial::{
@@ -61,7 +61,8 @@ pub(crate) const QUADRATIC_NON_RESIDUE: Fp = Fp::new(ragu::udon::fp_hex!(
 ///
 /// with $q$ the abscissas as roots and $u$ interpolating the points. An empty
 /// side takes $u = 1$ and an all-zero side takes $u = q$, so neither
-/// polynomial is zero.
+/// polynomial is zero. Returns the coefficients of each, from the constant
+/// term up.
 ///
 /// Returns `None` when two abscissas coincide or a point $(x, r)$ satisfies
 /// $r^2 \neq m \cdot (x + R)$.
@@ -74,7 +75,7 @@ pub(crate) fn decomposition(
     points: impl IntoIterator<Item = (Fp, Fp)>,
     multiplier: Fp,
     discriminant: Fp,
-) -> Option<(Polynomial<Fp, WalletRank>, Polynomial<Fp, WalletRank>)> {
+) -> Option<(Vec<Fp>, Vec<Fp>)> {
     let (abscissas, values): (Vec<_>, Vec<_>) = points.into_iter().unzip();
     let len = abscissas.len();
     let mut interpolant_coeffs = if len == 0 {
@@ -130,10 +131,7 @@ pub(crate) fn decomposition(
         return None;
     }
 
-    Some((
-        Polynomial::from_coeffs(interpolant_coeffs),
-        Polynomial::from_coeffs(h_coeffs),
-    ))
+    Some((interpolant_coeffs, h_coeffs))
 }
 
 #[cfg(test)]

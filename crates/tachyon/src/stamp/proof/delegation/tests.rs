@@ -48,7 +48,10 @@ fn nullifier_derive_proves_only_windows_inside_the_epoch_range() {
             app.fuse(
                 &mut *rng,
                 NullifierDerive,
-                (epoch_start, NfSeqPoly::new(epoch_start, &nullifiers)),
+                (
+                    epoch_start,
+                    NfSeqPoly::new(epoch_start, &nullifiers).unwrap(),
+                ),
                 secret.clone(),
                 app.bootstrap_proof().clone().carry::<()>(()),
             )

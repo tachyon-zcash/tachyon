@@ -48,7 +48,9 @@ use crate::{
     fee,
     keys::{ProofAuthorizingKey, private},
     pasta::{EpAffine, EqAffine, Fp},
-    primitives::{ActionDigest, ActionSetCommit, Anchor, Tachygram, TachygramSetCommit},
+    primitives::{
+        ActionDigest, ActionSetCommit, Anchor, RankExceeded, Tachygram, TachygramSetCommit,
+    },
     serialization::{read_compactsize, write_compactsize},
     stamp::proof::{delegation, pool, spend, spendable},
     value, witness,
@@ -418,6 +420,8 @@ impl Plan {
     /// - [`ProveError::MissingPcd`] if the spend PCDs do not match the planned
     ///   spends, or a spend does not reach the plan's anchor.
     /// - [`ProveError::ProofFailed`] if Ragu cannot construct the proof.
+    /// - [`ProveError::RankExceeded`] if a set the proof commits to does not
+    ///   fit `WalletRank`.
     ///
     /// # Panics
     ///
@@ -541,14 +545,24 @@ impl Plan {
                 let merged_tachygrams: BTreeSet<Tachygram> =
                     left_tachygrams.union(&right_tachygrams).copied().collect();
 
+                let action_set = merged_digests
+                    .iter()
+                    .copied()
+                    .collect::<Result<_, RankExceeded>>()
+                    .map_err(ProveError::RankExceeded)?;
+                let tachygram_set = merged_tachygrams
+                    .iter()
+                    .copied()
+                    .collect::<Result<_, RankExceeded>>()
+                    .map_err(ProveError::RankExceeded)?;
                 let (pcd, ()) = app
                     .fuse(
                         rng,
                         ActionMerge,
                         witness::action_merge(
                             (*left_pcd.data(), *right_pcd.data()),
-                            ActionSetPoly::from_iter(merged_digests.clone()),
-                            TachygramSetPoly::from_iter(merged_tachygrams.clone()),
+                            action_set,
+                            tachygram_set,
                         ),
                         left_pcd,
                         right_pcd,
@@ -586,9 +600,11 @@ impl Plan {
                             (anchor, ()),
                             self.max_fee_note,
                             self.fee,
+                            change,
                             &digests,
                             &tachygrams,
-                        ),
+                        )
+                        .map_err(ProveError::RankExceeded)?,
                         merged_proof.carry::<Actions>(anchor),
                         app.bootstrap_proof().clone().carry::<()>(()),
                     )
@@ -602,7 +618,8 @@ impl Plan {
         let tachygram_set = tachygrams
             .iter()
             .copied()
-            .collect::<TachygramSetPoly>()
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?
             .commit();
         Ok((
             Stamp {
@@ -628,6 +645,9 @@ pub enum ProveError {
     /// Proof construction failed; carries the underlying Ragu error.
     #[display("proof failed: {_0}")]
     ProofFailed(ragu::Error),
+    /// A set the proof commits to does not fit `WalletRank`.
+    #[display("set too large: {_0}")]
+    RankExceeded(RankExceeded),
 }
 
 /// An uncompressed Ragu proof.
@@ -840,7 +860,9 @@ impl Stamp<Uncompressed> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if a proof-system step fails.
+    /// Returns [`ProveError::ProofFailed`] if a proof-system step fails, or
+    /// [`ProveError::RankExceeded`] if a tachygram or action set does not fit
+    /// `WalletRank`.
     #[expect(
         clippy::type_complexity,
         reason = "the digests, tachygrams, anchor and proof of each stamp"
@@ -867,17 +889,19 @@ impl Stamp<Uncompressed> {
             Anchor,
             Box<Uncompressed>,
         ),
-        ragu::Error,
+        ProveError,
     > {
         let left_tg_poly = left_tachygrams
             .iter()
             .copied()
-            .collect::<TachygramSetPoly>();
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
 
         let right_tg_poly = right_tachygrams
             .iter()
             .copied()
-            .collect::<TachygramSetPoly>();
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
 
         let left_bridge = bridge_hash(left_tg_poly.commit().into()).into();
         let right_bridge = bridge_hash(right_tg_poly.commit().into()).into();
@@ -889,17 +913,27 @@ impl Stamp<Uncompressed> {
         let tachygrams: BTreeSet<Tachygram> =
             left_tachygrams.union(&right_tachygrams).copied().collect();
 
-        let (pcd, ()) = app.fuse(
-            rng,
-            TransactionMerge,
-            witness::transaction_merge(
-                (*left_pcd.data(), *right_pcd.data()),
-                ActionSetPoly::from_iter(merged_digests.clone()),
-                TachygramSetPoly::from_iter(tachygrams.clone()),
-            ),
-            left_pcd,
-            right_pcd,
-        )?;
+        let (pcd, ()) = app
+            .fuse(
+                rng,
+                TransactionMerge,
+                witness::transaction_merge(
+                    (*left_pcd.data(), *right_pcd.data()),
+                    merged_digests
+                        .iter()
+                        .copied()
+                        .collect::<Result<_, RankExceeded>>()
+                        .map_err(ProveError::RankExceeded)?,
+                    tachygrams
+                        .iter()
+                        .copied()
+                        .collect::<Result<_, RankExceeded>>()
+                        .map_err(ProveError::RankExceeded)?,
+                ),
+                left_pcd,
+                right_pcd,
+            )
+            .map_err(ProveError::ProofFailed)?;
 
         Ok((
             merged_digests,
@@ -915,15 +949,20 @@ impl Stamp<Uncompressed> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
+    /// Returns [`ProveError::ProofFailed`] if a proof-system operation fails,
+    /// or [`ProveError::RankExceeded`] if the action set does not fit
+    /// `WalletRank`.
     fn prove_lift<RNG: CryptoRng>(
         self,
         rng: &mut RNG,
         app: &App<'_>,
         action_digests: impl IntoIterator<Item = ActionDigest>,
         spans: Vec<ragu::Pcd<Pasta, WalletRank, pool::AnchorSpan>>,
-    ) -> Result<Self, ragu::Error> {
-        let action_set = action_digests.into_iter().collect::<ActionSetPoly>();
+    ) -> Result<Self, ProveError> {
+        let action_set = action_digests
+            .into_iter()
+            .collect::<Result<ActionSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
         let bridge = bridge_hash(self.tachygram_set.into()).into();
         let mut transaction_pcd = self.proof.carry::<Transaction>((bridge, self.anchor));
         for span in spans {
@@ -937,7 +976,8 @@ impl Stamp<Uncompressed> {
                     ),
                     transaction_pcd,
                     span,
-                )?
+                )
+                .map_err(ProveError::ProofFailed)?
                 .0;
         }
         let (proof, (_, anchor)) = transaction_pcd.into_parts();
@@ -962,7 +1002,8 @@ impl Stamp<Uncompressed> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
+    /// Returns [`ProveError::ProofFailed`] if a proof-system operation fails,
+    /// or [`ProveError::RankExceeded`] if a set does not fit `WalletRank`.
     ///
     /// # Panics
     ///
@@ -974,7 +1015,7 @@ impl Stamp<Uncompressed> {
         descriptors: &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
         fee_descriptors: &BTreeMap<fee::Descriptor, Tachygram>,
         spans: Vec<ragu::Pcd<Pasta, WalletRank, pool::AnchorSpan>>,
-    ) -> Result<Self, ragu::Error> {
+    ) -> Result<Self, ProveError> {
         if spans.is_empty() {
             return Ok(self);
         }
@@ -1010,7 +1051,8 @@ impl Stamp<Uncompressed> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
+    /// Returns [`ProveError::ProofFailed`] if a proof-system operation fails,
+    /// or [`ProveError::RankExceeded`] if a set does not fit `WalletRank`.
     ///
     /// # Panics
     ///
@@ -1033,7 +1075,7 @@ impl Stamp<Uncompressed> {
             &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
             &BTreeMap<fee::Descriptor, Tachygram>,
         ),
-    ) -> Result<Self, ragu::Error> {
+    ) -> Result<Self, ProveError> {
         let mut left_digests = BTreeSet::new();
         let mut left_tachygrams = BTreeSet::new();
         for (descriptor, &pair) in left_desc {
@@ -1071,7 +1113,8 @@ impl Stamp<Uncompressed> {
         let tachygram_set = tachygrams
             .iter()
             .copied()
-            .collect::<TachygramSetPoly>()
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?
             .commit();
         let mut adjuncts = self.adjuncts;
         adjuncts.extend(right_stamp.adjuncts);
@@ -1107,7 +1150,8 @@ impl Stamp<Uncompressed> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
+    /// Returns [`ProveError::ProofFailed`] if a proof-system operation fails,
+    /// or [`ProveError::RankExceeded`] if a set does not fit `WalletRank`.
     ///
     /// # Panics
     ///
@@ -1130,7 +1174,7 @@ impl Stamp<Uncompressed> {
             &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
             &BTreeMap<fee::Descriptor, Tachygram>,
         ),
-    ) -> Result<Self, ragu::Error> {
+    ) -> Result<Self, ProveError> {
         let mut digests = BTreeSet::new();
         let mut tachygrams_all = BTreeSet::new();
         for (descriptor, &pair) in descriptors {
@@ -1156,18 +1200,25 @@ impl Stamp<Uncompressed> {
         let quotient_action_set = digests
             .difference(&divisor_digests)
             .copied()
-            .collect::<ActionSetPoly>();
+            .collect::<Result<ActionSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
 
-        let dividend_tachygram_set = tachygrams_all.iter().copied().collect::<TachygramSetPoly>();
+        let dividend_tachygram_set = tachygrams_all
+            .iter()
+            .copied()
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
         let quotient_tachygram_set = tachygrams_all
             .difference(&divisor_tachygrams)
             .copied()
-            .collect::<TachygramSetPoly>();
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
         let tachygram_set = quotient_tachygram_set.commit();
         let divisor_tachygram_set = divisor_tachygrams
             .iter()
             .copied()
-            .collect::<TachygramSetPoly>();
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(ProveError::RankExceeded)?;
 
         let dividend_bridge = bridge_hash(dividend_tachygram_set.commit().into()).into();
         let divisor_bridge = bridge_hash(divisor_tachygram_set.commit().into()).into();
@@ -1178,17 +1229,19 @@ impl Stamp<Uncompressed> {
             .proof
             .carry::<Transaction>((divisor_bridge, divisor_stamp.anchor));
 
-        let (pcd, ()) = app.fuse(
-            rng,
-            TransactionUnmerge,
-            witness::transaction_unmerge(
-                (*dividend_pcd.data(), *divisor_pcd.data()),
-                quotient_action_set,
-                quotient_tachygram_set,
-            ),
-            dividend_pcd,
-            divisor_pcd,
-        )?;
+        let (pcd, ()) = app
+            .fuse(
+                rng,
+                TransactionUnmerge,
+                witness::transaction_unmerge(
+                    (*dividend_pcd.data(), *divisor_pcd.data()),
+                    quotient_action_set,
+                    quotient_tachygram_set,
+                ),
+                dividend_pcd,
+                divisor_pcd,
+            )
+            .map_err(ProveError::ProofFailed)?;
 
         let (proof, (_, anchor)) = pcd.into_parts();
 
@@ -1283,14 +1336,21 @@ impl<P: Proof> Stamp<P> {
     /// # Errors
     ///
     /// Returns [`ragu::Error`] if compression or verification fails.
-    /// See [`Proof::verify`] for when verification returns `Ok(false)`.
+    /// See [`Proof::verify`] for when verification returns `Ok(false)`. Too
+    /// many action digests for one set polynomial also give `Ok(false)`: no
+    /// accumulator the proof attests can be theirs.
     pub fn verify_proof<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
         app: &App<'_>,
         action_digests: impl IntoIterator<Item = ActionDigest>,
     ) -> Result<bool, ragu::Error> {
-        let action_set = ActionSetPoly::from_iter(action_digests);
+        let Ok(action_set) = action_digests
+            .into_iter()
+            .collect::<Result<ActionSetPoly, RankExceeded>>()
+        else {
+            return Ok(false);
+        };
 
         self.proof.verify(
             rng,

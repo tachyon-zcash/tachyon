@@ -123,10 +123,10 @@ use crate::{
     fee,
     keys::{private, public},
     pasta::Fp,
-    primitives::{Anchor, effect},
+    primitives::{Anchor, RankExceeded, effect},
     reddsa, serialization,
     stamp::{
-        self, Stamp, StampState,
+        self, ProveError, Stamp, StampState,
         proof::{App, pool},
     },
     value,
@@ -655,8 +655,9 @@ impl Bundle<Stamp<stamp::Uncompressed>> {
     ///
     /// # Errors
     ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
-    /// Empty `spans` leave the bundle unchanged.
+    /// Returns [`ProveError`] if a proof-system operation fails or the covered
+    /// action set does not fit `WalletRank`. Empty `spans` leave the bundle
+    /// unchanged.
     ///
     /// # Panics
     ///
@@ -668,7 +669,7 @@ impl Bundle<Stamp<stamp::Uncompressed>> {
         app: &App<'_>,
         adjuncts: &[&Bundle<dyn StampState>],
         spans: Vec<ragu::Pcd<Pasta, WalletRank, pool::AnchorSpan>>,
-    ) -> Result<Self, ragu::Error> {
+    ) -> Result<Self, ProveError> {
         if spans.is_empty() {
             return Ok(self);
         }
@@ -807,9 +808,12 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
             digests.push(fee_descriptor.digest(cm_change));
         }
 
+        // As in the count check above, no commitment matches a set too large
+        // for its polynomial.
         let tachygram_set = covered_tachygrams
             .into_iter()
-            .collect::<TachygramSetPoly>()
+            .collect::<Result<TachygramSetPoly, RankExceeded>>()
+            .map_err(|RankExceeded| VerifyCoverageError::WrongTachygramSet)?
             .commit();
 
         if self.stamp.tachygram_set != tachygram_set {

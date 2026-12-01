@@ -9,7 +9,7 @@ use ragu::{
 };
 use rand_core::CryptoRng;
 
-use super::{PolySlot, Tachygram, TachygramSetPoly};
+use super::{PolySlot, RankExceeded, Tachygram, TachygramSetPoly};
 use crate::{
     collections::qr,
     pasta,
@@ -176,20 +176,17 @@ impl QrSplit {
 
     /// The two sides' set polynomials, `(non_residue, residue)`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if either side has at least `WalletRank::num_coeffs()` members:
-    /// its monic set polynomial needs one more coefficient than members.
-    #[must_use]
-    pub fn factors(&self) -> (TachygramSetPoly, TachygramSetPoly) {
-        let non_residue = self.members(QrClass::NonResidue);
-        let residue = self.members(QrClass::Residue);
-        assert!(
-            non_residue.len() < WalletRank::num_coeffs()
-                && residue.len() < WalletRank::num_coeffs(),
-            "side's set polynomial exceeds WalletRank"
-        );
-        (non_residue.collect(), residue.collect())
+    /// Returns [`RankExceeded`] if either side has at least
+    /// `WalletRank::num_coeffs()` members: its monic set polynomial needs one
+    /// more coefficient than members.
+    pub fn factors(&self) -> Result<(TachygramSetPoly, TachygramSetPoly), RankExceeded> {
+        Ok((
+            self.members(QrClass::NonResidue)
+                .collect::<Result<_, _>>()?,
+            self.members(QrClass::Residue).collect::<Result<_, _>>()?,
+        ))
     }
 
     /// The class decomposition $(u, h)$ of the side of `class`, with $u$
@@ -211,6 +208,11 @@ impl QrSplit {
     /// The decomposition uses that polynomial as a temporary divisor and
     /// does not commit it. A committed intake cannot hold a side that large.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        clippy::missing_panics_doc,
+        reason = "the guard bounds the side, and both hints fit within it"
+    )]
     pub fn class_decomposition(
         &self,
         class: QrClass,
@@ -225,8 +227,23 @@ impl QrSplit {
         let field_points = points
             .iter()
             .map(|&(value, root)| (Fp::from(value), Fp::from(root)));
+        // With at most `num_coeffs` points, `u` has at most that many
+        // coefficients and `h` one fewer, or at most two below two points. An
+        // all-zero side with `u = q` passes the remainder check only with at
+        // most one point.
         qr::decomposition(field_points, class.multiplier(), self.discriminant.into()).map(
-            |(interpolant, quotient)| (QrInterpolantPoly(interpolant), QrQuotientPoly(quotient)),
+            |(interpolant, quotient)| {
+                (
+                    QrInterpolantPoly(
+                        RankExceeded::polynomial_from_coeffs(interpolant)
+                            .expect("the interpolant fits WalletRank"),
+                    ),
+                    QrQuotientPoly(
+                        RankExceeded::polynomial_from_coeffs(quotient)
+                            .expect("the quotient fits WalletRank"),
+                    ),
+                )
+            },
         )
     }
 }

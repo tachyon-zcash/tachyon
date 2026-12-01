@@ -20,7 +20,7 @@ use crate::{
     pasta::Fp,
     primitives::{
         ActionDigest, ActionSetPoly, Anchor, EpochIndex, EvidenceTreeRoot, NfSeqPoly, QrClass,
-        QrDiscriminant, QrProfile, QrSplit, Tachygram, TachygramSetPoly, effect,
+        QrDiscriminant, QrProfile, QrSplit, RankExceeded, Tachygram, TachygramSetPoly, effect,
     },
     stamp::proof::{
         delegation::{NoteSeed, NullifierDerive, NullifierFuse},
@@ -76,23 +76,26 @@ pub fn nullifier_derive(
     epoch_start: EpochIndex,
 ) -> StepWitness<'static, NullifierDerive> {
     let (_cm, _note, mk) = left;
-    (
-        epoch_start,
-        NfSeqPoly::new(epoch_start, &mk.derive_window(epoch_start)),
-    )
+    #[expect(clippy::expect_used, reason = "one derivation window fits WalletRank")]
+    let seq = NfSeqPoly::new(epoch_start, &mk.derive_window(epoch_start))
+        .expect("one derivation window fits WalletRank");
+    (epoch_start, seq)
 }
 
 /// Prepare the witness for [`NullifierFuse`]:
 /// `(merged_seq,)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the merged sequence does not fit `WalletRank`.
 pub fn nullifier_fuse(
     (left, _right): (StepLeft<NullifierFuse>, StepRight<NullifierFuse>),
     left_nfs: &[Nullifier],
     right_nfs: &[Nullifier],
-) -> StepWitness<'static, NullifierFuse> {
+) -> Result<StepWitness<'static, NullifierFuse>, RankExceeded> {
     let (_, left_epoch_start, ..) = left;
     let merged = [left_nfs, right_nfs].concat();
-    (NfSeqPoly::new(left_epoch_start, &merged),)
+    Ok((NfSeqPoly::new(left_epoch_start, &merged)?,))
 }
 
 /// Prepare the witness for [`UnspentFuse`]:
@@ -100,15 +103,18 @@ pub fn nullifier_fuse(
 ///
 /// `left_elapsed` and `right_elapsed` are the halves' member lists, one per
 /// covered epoch.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the combined sequence does not fit `WalletRank`.
 pub fn unspent_fuse(
     (left, _right): (StepLeft<UnspentFuse>, StepRight<UnspentFuse>),
     left_elapsed: &[Nullifier],
     right_elapsed: &[Nullifier],
-) -> StepWitness<'static, UnspentFuse> {
+) -> Result<StepWitness<'static, UnspentFuse>, RankExceeded> {
     let (_, left_epoch_start, ..) = left;
     let combined = [left_elapsed, right_elapsed].concat();
-    (NfSeqPoly::new(left_epoch_start, &combined),)
+    Ok((NfSeqPoly::new(left_epoch_start, &combined)?,))
 }
 
 /// Prepare the witness for [`UnspentBind`]:
@@ -118,7 +124,10 @@ pub fn unspent_fuse(
 /// is the complete covering sequence, one member per epoch of the
 /// derivation header's range; the complement is the window's runs on both
 /// sides of the unspent's span, multiplied.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the complement does not fit `WalletRank`.
 #[expect(
     clippy::as_conversions,
     reason = "the derivation header's range covers the window"
@@ -127,94 +136,119 @@ pub fn unspent_bind(
     (left, right): (StepLeft<UnspentBind>, StepRight<UnspentBind>),
     window: &[Nullifier],
     elapsed: &[Nullifier],
-) -> StepWitness<'static, UnspentBind> {
+) -> Result<StepWitness<'static, UnspentBind>, RankExceeded> {
     let (_, epoch_start, epoch_next, _) = left;
     let (_, nullifiers_epoch_start, ..) = right;
     let lo = u32::from(epoch_start - nullifiers_epoch_start) as usize;
     let (head, from_span) = window.split_at(lo);
     let (_span, tail) = from_span.split_at(elapsed.len());
     let complement_seq =
-        NfSeqPoly::new(nullifiers_epoch_start, head) * NfSeqPoly::new(epoch_next, tail);
-    (complement_seq,)
+        (NfSeqPoly::new(nullifiers_epoch_start, head)? * NfSeqPoly::new(epoch_next, tail)?)?;
+    Ok((complement_seq,))
 }
 
 /// Prepare the witness for [`SpendableInit`]:
 /// `(anchor_prev, creation_set, creation_epoch)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the creation set does not fit `WalletRank`.
 pub fn spendable_init(
     (_left, _right): (StepLeft<SpendableInit>, StepRight<SpendableInit>),
     anchor_prev: Anchor,
     creation_tgs: &[Tachygram],
     creation_epoch: EpochIndex,
-) -> StepWitness<'static, SpendableInit> {
-    (
+) -> Result<StepWitness<'static, SpendableInit>, RankExceeded> {
+    Ok((
         anchor_prev,
-        creation_tgs.iter().copied().collect::<TachygramSetPoly>(),
+        creation_tgs
+            .iter()
+            .copied()
+            .collect::<Result<_, RankExceeded>>()?,
         creation_epoch,
-    )
+    ))
 }
 
 /// Prepare the witness for [`AnchorSpanSeed`]: `(anchor_start, epoch,
 /// stamp_set)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the stamp set does not fit `WalletRank`.
 pub fn anchor_span_seed(
     (_left, _right): (StepLeft<AnchorSpanSeed>, StepRight<AnchorSpanSeed>),
     anchor_start: Anchor,
     epoch: EpochIndex,
     tgs: &[Tachygram],
-) -> StepWitness<'static, AnchorSpanSeed> {
-    (
+) -> Result<StepWitness<'static, AnchorSpanSeed>, RankExceeded> {
+    Ok((
         anchor_start,
         epoch,
-        tgs.iter().copied().collect::<TachygramSetPoly>(),
-    )
+        tgs.iter().copied().collect::<Result<_, RankExceeded>>()?,
+    ))
 }
 
 /// Prepare the witness for [`AnchorSpanFuse`]: `(combined,)`.
 ///
 /// `left_members` and `right_members` are the members polynomials of the two
 /// halves.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the combined set does not fit `WalletRank`.
 pub fn anchor_span_fuse(
     (_left, _right): (StepLeft<AnchorSpanFuse>, StepRight<AnchorSpanFuse>),
     left_members: &[Anchor],
     right_members: &[Anchor],
-) -> StepWitness<'static, AnchorSpanFuse> {
-    (left_members.iter().chain(right_members).copied().collect(),)
+) -> Result<StepWitness<'static, AnchorSpanFuse>, RankExceeded> {
+    Ok((left_members
+        .iter()
+        .chain(right_members)
+        .copied()
+        .collect::<Result<_, RankExceeded>>()?,))
 }
 
 /// Prepare the witness for [`SummarySeed`]:
 /// `(anchor_prev, epoch, stamp_set)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the stamp set does not fit `WalletRank`.
 pub fn summary_seed(
     (_left, _right): (StepLeft<SummarySeed>, StepRight<SummarySeed>),
     anchor_prev: Anchor,
     epoch: EpochIndex,
     tgs: &[Tachygram],
-) -> StepWitness<'static, SummarySeed> {
-    (
+) -> Result<StepWitness<'static, SummarySeed>, RankExceeded> {
+    Ok((
         anchor_prev,
         epoch,
-        tgs.iter().copied().collect::<TachygramSetPoly>(),
-    )
+        tgs.iter().copied().collect::<Result<_, RankExceeded>>()?,
+    ))
 }
 
 /// Prepare the witness for [`SummaryAdvance`]: `(extended, stamp)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the extended set does not fit `WalletRank`.
 pub fn summary_advance(
     (_left, _right): (StepLeft<SummaryAdvance>, StepRight<SummaryAdvance>),
     acc_tgs: &[Tachygram],
     stamp_tgs: &[Tachygram],
-) -> StepWitness<'static, SummaryAdvance> {
+) -> Result<StepWitness<'static, SummaryAdvance>, RankExceeded> {
     let extended = acc_tgs
         .iter()
         .chain(stamp_tgs.iter())
         .copied()
-        .collect::<TachygramSetPoly>();
-    (
+        .collect::<Result<_, RankExceeded>>()?;
+    Ok((
         extended,
-        stamp_tgs.iter().copied().collect::<TachygramSetPoly>(),
-    )
+        stamp_tgs
+            .iter()
+            .copied()
+            .collect::<Result<_, RankExceeded>>()?,
+    ))
 }
 
 /// Prepare the witness for [`QrSummaryIntake`]: `(discriminant,)`.
@@ -228,20 +262,23 @@ pub const fn qr_summary_intake(
 
 /// Prepare the witness for [`QrStampIntakeSeed`]: `(anchor_prev, epoch,
 /// discriminant, stamp_set)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the stamp set does not fit `WalletRank`.
 pub fn qr_stamp_intake_seed(
     (_left, _right): (StepLeft<QrStampIntakeSeed>, StepRight<QrStampIntakeSeed>),
     anchor_prev: Anchor,
     epoch: EpochIndex,
     discriminant: QrDiscriminant,
     tgs: &[Tachygram],
-) -> StepWitness<'static, QrStampIntakeSeed> {
-    (
+) -> Result<StepWitness<'static, QrStampIntakeSeed>, RankExceeded> {
+    Ok((
         anchor_prev,
         epoch,
         discriminant,
-        tgs.iter().copied().collect::<TachygramSetPoly>(),
-    )
+        tgs.iter().copied().collect::<Result<_, RankExceeded>>()?,
+    ))
 }
 
 /// Prepare the witness for [`QrEmptyIntakeSeed`]: `(anchor, epoch,
@@ -257,17 +294,20 @@ pub const fn qr_empty_intake_seed(
 }
 
 /// Prepare the witness for [`QrIntakeMerge`]: `(merged,)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the merged set does not fit `WalletRank`.
 pub fn qr_intake_merge(
     (_left, _right): (StepLeft<QrIntakeMerge>, StepRight<QrIntakeMerge>),
     left_tgs: &[Tachygram],
     right_tgs: &[Tachygram],
-) -> StepWitness<'static, QrIntakeMerge> {
-    (left_tgs
+) -> Result<StepWitness<'static, QrIntakeMerge>, RankExceeded> {
+    Ok((left_tgs
         .iter()
         .chain(right_tgs)
         .copied()
-        .collect::<TachygramSetPoly>(),)
+        .collect::<Result<_, RankExceeded>>()?,))
 }
 
 /// Prepare the witness for [`QrIntakeSplit`]: `(non_residue, residue)`.
@@ -277,15 +317,14 @@ pub fn qr_intake_merge(
 /// discriminant. The step checks the factors' product against the intake and
 /// requires a non-unit intake opening.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if either side's set polynomial exceeds the coefficient capacity
-/// of `WalletRank`.
-#[must_use]
+/// Returns [`RankExceeded`] if either side's set polynomial does not fit
+/// `WalletRank`.
 pub fn qr_intake_split(
     (_left, _right): (StepLeft<QrIntakeSplit>, StepRight<QrIntakeSplit>),
     split: &QrSplit,
-) -> StepWitness<'static, QrIntakeSplit> {
+) -> Result<StepWitness<'static, QrIntakeSplit>, RankExceeded> {
     split.factors()
 }
 
@@ -354,13 +393,10 @@ pub fn qr_unspent_init(
 ) -> StepWitness<'static, QrUnspentInit> {
     let (epoch, _anchor_start, _anchor_next, discriminant, profile, _) = left;
     let (path, roots) = discriminant.classify_path(value);
-    (
-        value,
-        path,
-        roots,
-        profile.depth_mask(),
-        NfSeqPoly::new(epoch, &[Nullifier::from(value)]),
-    )
+    #[expect(clippy::expect_used, reason = "one nullifier fits WalletRank")]
+    let seq =
+        NfSeqPoly::new(epoch, &[Nullifier::from(value)]).expect("one nullifier fits WalletRank");
+    (value, path, roots, profile.depth_mask(), seq)
 }
 
 /// Prepare the witness for [`EvidenceTreeDescend`]: `(path)`.
@@ -397,23 +433,26 @@ pub const fn evidence_tree_open(
 ///
 /// `elapsed` is the segment's member list, one per covered epoch; `value`
 /// becomes the member at the bucket's epoch.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if the extended sequence does not fit `WalletRank`.
 pub fn unspent_lift(
     (left, right): (StepLeft<UnspentLift>, StepRight<UnspentLift>),
     value: Tachygram,
     elapsed: &[Nullifier],
-) -> StepWitness<'static, UnspentLift> {
+) -> Result<StepWitness<'static, UnspentLift>, RankExceeded> {
     let (_, epoch_start, ..) = left;
     let (epoch, _anchor_start, _anchor_next, discriminant, profile, _) = right;
-    let elapsed_seq = NfSeqPoly::new(epoch_start, elapsed);
+    let elapsed_seq = NfSeqPoly::new(epoch_start, elapsed)?;
     let (path, roots) = discriminant.classify_path(value);
-    (
+    Ok((
         value,
         path,
         roots,
         profile.depth_mask(),
-        elapsed_seq * NfSeqPoly::new(epoch, &[Nullifier::from(value)]),
-    )
+        (elapsed_seq * NfSeqPoly::new(epoch, &[Nullifier::from(value)])?)?,
+    ))
 }
 
 /// Prepare the witness for [`OutputBind`]: `(note, rcv)`.
@@ -463,8 +502,8 @@ pub fn output_action(
     (
         theta,
         anchor,
-        ActionSetPoly::from_iter([digest]),
-        TachygramSetPoly::from_iter([cm, pad]),
+        ActionSetPoly::from(digest),
+        TachygramSetPoly::from((cm, pad)),
     )
 }
 
@@ -496,8 +535,8 @@ pub fn spend_action(
     (
         theta,
         pak,
-        ActionSetPoly::from_iter([digest]),
-        TachygramSetPoly::from_iter([Tachygram::from(nf_current), Tachygram::from(nf_next)]),
+        ActionSetPoly::from(digest),
+        TachygramSetPoly::from((Tachygram::from(nf_current), Tachygram::from(nf_next))),
     )
 }
 
@@ -546,26 +585,24 @@ pub const fn transaction_unmerge(
 ///
 /// `action_digests` and `tachygrams` are the left `Actions` sets. Each fee
 /// singleton set contains one element: the fee digest or the fee change note's
-/// commitment. The output set polynomials represent the unions.
+/// commitment `fee_change_commitment`. The output set polynomials represent the
+/// unions.
 ///
 /// # Panics
 ///
-/// Panics if the max fee note's `rcm` is zero or the fee exceeds its value.
-#[must_use]
+/// Panics if the max fee note's `rcm` is zero.
+///
+/// # Errors
+///
+/// Returns [`RankExceeded`] if either output set does not fit `WalletRank`.
 pub fn fee_fuse(
     (_left, _right): (StepLeft<FeeFuse>, StepRight<FeeFuse>),
     max_fee_note: Note,
     fee: value::Positive,
+    fee_change_commitment: Tachygram,
     action_digests: &BTreeSet<ActionDigest>,
     tachygrams: &BTreeSet<Tachygram>,
-) -> StepWitness<'static, FeeFuse> {
-    #[expect(clippy::expect_used, reason = "the fee must not exceed the maximum")]
-    let fee_change_note = Note {
-        value: value::Positive::try_from(i128::from(max_fee_note.value) - i128::from(fee))
-            .expect("fee should not exceed max fee"),
-        ..max_fee_note
-    };
-    let fee_change_commitment = Tachygram::from(fee_change_note.commitment());
+) -> Result<StepWitness<'static, FeeFuse>, RankExceeded> {
     let fee_digest = fee::Descriptor {
         cv_feemax: max_fee_note.cv_feemax(),
         v_fee: fee,
@@ -577,14 +614,18 @@ pub fn fee_fuse(
     let mut output_tachygrams = tachygrams.clone();
     output_tachygrams.insert(fee_change_commitment);
 
-    (
+    Ok((
         max_fee_note,
         fee,
         (
-            output_action_digests.into_iter().collect(),
-            output_tachygrams.into_iter().collect(),
+            output_action_digests
+                .into_iter()
+                .collect::<Result<_, RankExceeded>>()?,
+            output_tachygrams
+                .into_iter()
+                .collect::<Result<_, RankExceeded>>()?,
         ),
-    )
+    ))
 }
 
 /// Prepare the witness for [`FeeSeed`]: `(max_fee_note, anchor,
@@ -617,7 +658,7 @@ pub fn fee_seed(
     (
         max_fee_note,
         anchor,
-        ActionSetPoly::from_iter([fee_digest]),
-        TachygramSetPoly::from_iter([fee_change_commitment]),
+        ActionSetPoly::from(fee_digest),
+        TachygramSetPoly::from(fee_change_commitment),
     )
 }

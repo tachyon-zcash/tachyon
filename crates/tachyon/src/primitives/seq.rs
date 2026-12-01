@@ -5,7 +5,7 @@ use core::ops::Mul;
 
 use derive_more::{AsRef, Debug, Eq as TotalEq, From, Into, PartialEq};
 use ragu::{
-    Cycle as _, Polynomial, WalletRank,
+    Cycle as _, Polynomial, Rank as _, WalletRank,
     pasta::Pasta,
     udon::{
         curve::Projective as _,
@@ -20,7 +20,7 @@ use crate::{
     nullifier::Nullifier,
     pasta,
     pasta::{EqAffine, Fp},
-    primitives::{EpochIndex, PolySlot},
+    primitives::{EpochIndex, PolySlot, RankExceeded},
 };
 
 /// Pedersen commitment to a nullifier sequence.
@@ -43,11 +43,25 @@ impl NfSeqPoly {
 
     /// Build the sequence polynomial for one contiguous run: the members of
     /// the consecutive epochs starting at `epoch_start`.
-    #[must_use]
-    pub fn new(epoch_start: EpochIndex, nfs: &[Nullifier]) -> Self {
-        Self(indexed_multiset::encode(
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RankExceeded`] if the sequence, three coefficients per
+    /// nullifier and one more, does not fit `WalletRank`.
+    #[expect(
+        clippy::integer_division,
+        clippy::integer_division_remainder_used,
+        reason = "the most nullifiers that fit: three coefficients each, plus one"
+    )]
+    pub fn new(epoch_start: EpochIndex, nfs: &[Nullifier]) -> Result<Self, RankExceeded> {
+        // Counted before encoding, which is quadratic in the nullifiers.
+        if nfs.len() > (WalletRank::num_coeffs() - 1) / 3 {
+            return Err(RankExceeded);
+        }
+        RankExceeded::polynomial_from_coeffs(indexed_multiset::encode(
             (epoch_start.into()..).zip(nfs.iter().copied().map(Fp::from)),
         ))
+        .map(Self)
     }
 
     /// Deterministic (untrapdoored) commitment to the sequence polynomial.
@@ -59,21 +73,13 @@ impl NfSeqPoly {
                 .to_affine(),
         )
     }
-}
 
-impl Mul for NfSeqPoly {
-    type Output = Self;
-
-    /// Multiset union: the product of two sequences' member multisets.
-    ///
-    /// # Panics
-    ///
-    /// If the product exceeds the polynomial coefficient cap.
+    /// The coefficients of the product, from the constant term up.
     #[expect(
         clippy::expect_used,
-        reason = "the FFT domain fits the product and expands onto itself"
+        reason = "each factor fits WalletRank, so the FFT domain fits the product and expands onto itself"
     )]
-    fn mul(self, rhs: Self) -> Self {
+    fn product_coeffs(self, rhs: Self) -> Vec<Fp> {
         let [left, right] = [self.0, rhs.0].map(|poly| {
             let mut coeffs: Vec<Fp> = poly.iter_coeffs().collect();
             coeffs.truncate(
@@ -85,7 +91,7 @@ impl Mul for NfSeqPoly {
             coeffs
         });
         if left.is_empty() || right.is_empty() {
-            return Self(Polynomial::new());
+            return Vec::new();
         }
 
         let result_len = left.len() + right.len() - 1;
@@ -123,6 +129,22 @@ impl Mul for NfSeqPoly {
             .inverse(product, options, &SerialExecutor, &mut [])
             .expect("the serial inverse needs no scratch");
         coeffs.truncate(result_len);
-        Self(Polynomial::from_coeffs(coeffs))
+        coeffs
     }
 }
+
+impl Mul for NfSeqPoly {
+    type Output = Result<Self, RankExceeded>;
+
+    /// Multiset union: the product of two sequences' member multisets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RankExceeded`] if the product does not fit `WalletRank`.
+    fn mul(self, rhs: Self) -> Result<Self, RankExceeded> {
+        RankExceeded::polynomial_from_coeffs(self.product_coeffs(rhs)).map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests;

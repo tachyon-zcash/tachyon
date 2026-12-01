@@ -574,7 +574,8 @@ impl WalletSim {
                 .fuse(
                     rng,
                     delegation::NullifierFuse,
-                    witness::nullifier_fuse((*left.data(), *leaf.data()), &left_nfs, &right_nfs),
+                    witness::nullifier_fuse((*left.data(), *leaf.data()), &left_nfs, &right_nfs)
+                        .unwrap(),
                     left,
                     leaf,
                 )
@@ -632,7 +633,8 @@ impl WalletSim {
                 .fuse(
                     rng,
                     spendable::SpendableInit,
-                    witness::spendable_init((*deriv.data(), ()), anchor_prev, &creation_tgs, epoch),
+                    witness::spendable_init((*deriv.data(), ()), anchor_prev, &creation_tgs, epoch)
+                        .unwrap(),
                     deriv,
                     app.bootstrap_proof().clone().carry::<()>(()),
                 )
@@ -694,7 +696,8 @@ impl WalletSim {
                     (*arbitrary.data(), *range.data()),
                     &self.covering_window(note, &range),
                     &elapsed,
-                ),
+                )
+                .unwrap(),
                 arbitrary,
                 range,
             )

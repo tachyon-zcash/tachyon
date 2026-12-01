@@ -328,8 +328,7 @@ impl Step<Pasta> for AnchorSpanSeed {
             bridge_hash(witness.2.commit().into()),
         ));
         let stamp = &witness.2;
-        let prepared =
-            AnchorSetPoly::SLOT.poly(Prepared::new(), &AnchorSetPoly::from_iter([anchor_end]));
+        let prepared = AnchorSetPoly::SLOT.poly(Prepared::new(), &AnchorSetPoly::from(anchor_end));
         Ok(TachygramSetPoly::SLOT.poly(prepared, stamp))
     }
 
