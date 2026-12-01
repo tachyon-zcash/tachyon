@@ -4,22 +4,20 @@ use alloc::collections::BTreeSet;
 
 use polynomials::AggregatorRank;
 use ragu::{
-    AcceleratedProver, Application, WalletRank,
+    AcceleratedProver, Application,
     circuits::polynomials,
     pasta::Pasta,
-    pcd::profile::{Aggregator, Decompression, Profiled},
+    pcd::profile::{Aggregator, Profiled},
 };
 use rand::{SeedableRng as _, rngs::StdRng};
 use zcash_tachyon::{
     ActionSetPoly, Anchor, Bundle, Tachygram, TachygramSetPoly,
-    stamp::{
-        Compressed, Stamp,
-        proof::{self, HEADER_SIZE},
-    },
+    stamp::{Compressed, Stamp, proof::HEADER_SIZE},
     value,
 };
 
 use super::fixtures::{
+    aggregator::aggregator,
     mock_txid,
     wallet::{WalletSim, compressed, zero_action},
 };
@@ -63,11 +61,7 @@ fn decompressed(
 #[test]
 fn decompress_checks_the_proof_against_the_polynomials_only() {
     let rng = &mut StdRng::seed_from_u64(57);
-    let wallet_app = proof::new_application::<Pasta, WalletRank>(()).unwrap();
-    let app = proof::new_application::<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>(
-        Decompression::new(*wallet_app, rng).unwrap(),
-    )
-    .unwrap();
+    let app = aggregator();
     let wallet = app.context().wallet();
     let anchor = Anchor::random(rng);
     let host = compressed(wallet, &zero_action(wallet, anchor).1);
@@ -93,11 +87,7 @@ fn decompress_checks_the_proof_against_the_polynomials_only() {
 #[test]
 fn wallet_publications_merge_and_unmerge() {
     let rng = &mut StdRng::seed_from_u64(58);
-    let wallet_app = proof::new_application::<Pasta, WalletRank>(()).unwrap();
-    let app = proof::new_application::<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>(
-        Decompression::new(*wallet_app, rng).unwrap(),
-    )
-    .unwrap();
+    let app = aggregator();
     let wallet = app.context().wallet();
     let owner = WalletSim::random(rng);
     let anchor = Anchor::random(rng);
@@ -172,11 +162,7 @@ fn wallet_publications_merge_and_unmerge() {
 #[test]
 fn merge_and_unmerge_keep_a_repeated_root_with_multiplicity() {
     let rng = &mut StdRng::seed_from_u64(61);
-    let wallet_app = proof::new_application::<Pasta, WalletRank>(()).unwrap();
-    let app = proof::new_application::<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>(
-        Decompression::new(*wallet_app, rng).unwrap(),
-    )
-    .unwrap();
+    let app = aggregator();
     let wallet = app.context().wallet();
     let owner = WalletSim::random(rng);
     let anchor = Anchor::random(rng);
@@ -239,11 +225,7 @@ fn merge_and_unmerge_keep_a_repeated_root_with_multiplicity() {
 #[test]
 fn untouched_wallet_import_verifies_after_aggregator_compression() {
     let rng = &mut StdRng::seed_from_u64(59);
-    let wallet_app = proof::new_application::<Pasta, WalletRank>(()).unwrap();
-    let app = proof::new_application::<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>(
-        Decompression::new(*wallet_app, rng).unwrap(),
-    )
-    .unwrap();
+    let app = aggregator();
     let wallet = app.context().wallet();
     let anchor = Anchor::random(rng);
     let body = compressed(wallet, &zero_action(wallet, anchor).1);

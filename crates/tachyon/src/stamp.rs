@@ -45,13 +45,12 @@ use ragu::{
 use rand_core::CryptoRng;
 
 use crate::{
-    ActionSetPoly, Note, TachygramSetPoly, action,
+    ActionSetPoly, AnchorSetPoly, Note, TachygramSetPoly, action,
     bridge_hash::bridge_hash,
     bundle::StateByte,
     digest::{blake2b, poseidon},
     effect,
     entropy::ActionEntropy,
-    fee,
     keys::{ProofAuthorizingKey, private},
     pasta::{self, EpAffine, EqAffine, Fp},
     primitives::{ActionDigest, ActionSetCommit, Anchor, Tachygram, TachygramSetCommit},
@@ -715,10 +714,10 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 /// Wallets prove and lift [`Uncompressed`] proofs, then rerandomize one and
 /// publish it with [`Self::compress`] as a [`Compressed`] proof. An aggregator
 /// decompresses a publication with [`Stamp::decompress`] into a proof under
-/// the aggregator profile, merges and unmerges it, then rerandomizes and
-/// compresses it. Merging, unmerging, rerandomizing and compressing are the
-/// same operations under either profile. A stamp of any proof form verifies;
-/// only standard-profile stamps are read and written in a bundle.
+/// the aggregator profile. Lifting, merging, unmerging, rerandomizing and
+/// compressing are the same operations under either profile. Stamps in all
+/// four forms can be verified; only standard-profile stamps can be read and
+/// written in a bundle.
 ///
 /// Verify every received stamp before extending it. Draw randomness for every
 /// proving call from an unpredictable source.
@@ -896,86 +895,6 @@ impl Stamp<Uncompressed> {
             pair,
         ))
     }
-
-    /// Advances the stamp's anchor along `spans`. The first span must contain
-    /// the stamp's anchor, and each later span must contain the previous span's
-    /// `anchor_end`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
-    fn prove_lift<RNG: CryptoRng>(
-        self,
-        rng: &mut RNG,
-        app: &App<'_>,
-        action_digests: impl IntoIterator<Item = ActionDigest>,
-        spans: Vec<ragu::Pcd<Pasta, WalletRank, pool::AnchorSpan>>,
-    ) -> Result<Self, ragu::Error> {
-        let action_set = action_digests.into_iter().collect::<ActionSetPoly>();
-        let bridge = bridge_hash(self.tachygram_set.into()).into();
-        let mut transaction_pcd = self.proof.carry::<Transaction>((bridge, self.anchor));
-        for span in spans {
-            transaction_pcd = app
-                .fuse(
-                    rng,
-                    TransactionLift,
-                    witness::transaction_lift(
-                        (*transaction_pcd.data(), *span.data()),
-                        action_set.clone(),
-                    ),
-                    transaction_pcd,
-                    span,
-                )?
-                .0;
-        }
-        let (proof, (_, anchor)) = transaction_pcd.into_parts();
-
-        Ok(Self {
-            anchor,
-            tachygram_set: self.tachygram_set,
-            adjuncts: self.adjuncts,
-            proof: Box::new(proof),
-        })
-    }
-
-    /// Advances the stamp's anchor along `spans`, computing the action digests
-    /// from the covered action and fee descriptors.
-    /// Successful construction does not guarantee that the lifted stamp
-    /// verifies.
-    ///
-    /// The lifted proof is not rerandomized, so it shows the prior stamp's
-    /// header and the span's header.
-    /// If `spans` is empty, returns the original stamp without inspecting the
-    /// descriptors.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ragu::Error`] if a proof-system operation fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics when digesting a hand-built map holding an identity `cv` or `rk`.
-    pub fn lift<RNG: CryptoRng>(
-        self,
-        rng: &mut RNG,
-        app: &App<'_>,
-        descriptors: &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
-        fee_descriptors: &BTreeMap<fee::Descriptor, Tachygram>,
-        spans: Vec<ragu::Pcd<Pasta, WalletRank, pool::AnchorSpan>>,
-    ) -> Result<Self, ragu::Error> {
-        if spans.is_empty() {
-            return Ok(self);
-        }
-        let mut action_digests = BTreeSet::new();
-        for (descriptor, &pair) in descriptors {
-            action_digests.insert(descriptor.digest(pair));
-        }
-        for (descriptor, &change) in fee_descriptors {
-            action_digests.insert(descriptor.digest(change));
-        }
-
-        self.prove_lift(rng, app, action_digests, spans)
-    }
 }
 
 impl<C, R: Rank> Stamp<ragu::Proof<C, R>>
@@ -1005,6 +924,35 @@ where
             adjuncts,
             proof: Box::new(proof),
         }
+    }
+
+    /// Advances the stamp's anchor along `spans`, without rerandomizing it.
+    ///
+    /// The first span must contain the stamp's anchor, and each later span
+    /// must contain the previous span's end anchor. A span contains its start
+    /// anchor and its member anchors. This method leaves the membership check
+    /// to the proof: a lift from outside a span produces a proof that does not
+    /// verify. Empty `spans` leave the stamp unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ragu::Error`] if a proof-system operation fails.
+    pub fn lift<RNG: CryptoRng>(
+        self,
+        rng: &mut RNG,
+        app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
+        spans: Vec<ragu::Pcd<C, R, pool::AnchorSpan>>,
+    ) -> Result<Self, ragu::Error> {
+        if spans.is_empty() {
+            return Ok(self);
+        }
+        let (mut pcd, adjuncts) = self.transaction();
+        let actions = ActionSetPoly::SLOT.read(&pcd);
+        for span in spans {
+            let witness = witness::transaction_lift((*pcd.data(), *span.data()), actions.clone());
+            (pcd, ()) = app.fuse(rng, TransactionLift, witness, pcd, span)?;
+        }
+        Ok(Self::from_transaction(pcd, adjuncts))
     }
 
     /// Merges `right` into this stamp, without rerandomizing it.
@@ -1232,6 +1180,44 @@ impl Stamp<Compressed> {
             adjuncts: self.adjuncts,
             proof: Box::new(proof),
         })
+    }
+}
+
+impl pool::AnchorSpan {
+    /// Import a compressed wallet span at aggregator rank.
+    ///
+    /// `members` contains the span's member anchors. For a seed span,
+    /// `absorbed` contains the tachygrams of the stamp it absorbed. For a
+    /// fused span, `absorbed` is empty.
+    ///
+    /// # Errors
+    /// Returns a Ragu error if import fails, including when the supplied
+    /// sets do not match the proof.
+    ///
+    /// # Panics
+    /// Panics if either set does not fit the wallet rank.
+    pub fn decompress<RNG: CryptoRng>(
+        rng: &mut RNG,
+        app: &Application<
+            '_,
+            Profiled<Pasta, Aggregator<HEADER_SIZE>>,
+            AggregatorRank,
+            HEADER_SIZE,
+            AcceleratedProver,
+        >,
+        frame: &Compressed,
+        endpoints: (Anchor, Anchor),
+        members: &[Anchor],
+        absorbed: &[Tachygram],
+    ) -> ragu::Result<ragu::Pcd<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank, Self>>
+    {
+        let member_set = members.iter().copied().collect::<AnchorSetPoly>();
+        let absorbed_set = absorbed.iter().copied().collect::<TachygramSetPoly>();
+        app.decompress_with_polynomials(
+            rng,
+            &frame.clone().carry::<Self>(endpoints),
+            [member_set.as_ref(), absorbed_set.as_ref()].map(|poly| poly.iter_coeffs().collect()),
+        )
     }
 }
 

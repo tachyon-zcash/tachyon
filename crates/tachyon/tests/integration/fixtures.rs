@@ -2,7 +2,10 @@ extern crate alloc;
 
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
 use core::ops::Deref;
-use std::{sync::Mutex, thread};
+use std::{
+    sync::{Condvar, Mutex},
+    thread,
+};
 
 use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -11,39 +14,100 @@ use zcash_tachyon::{
     stamp::{self, StampState, proof::App},
 };
 
+pub mod aggregator;
 pub mod pool;
 pub mod qr;
 pub mod wallet;
 
-/// Applications that are not currently leased.
-static APPLICATIONS: Mutex<Vec<Box<App<'static>>>> = Mutex::new(Vec::new());
+static APPLICATIONS: ApplicationPool<App<'static>> = ApplicationPool::new(2);
+
+/// Applications of one profile, built on demand up to a fixed limit.
+struct ApplicationPool<A> {
+    limit: usize,
+    state: Mutex<ApplicationPoolState<A>>,
+    available: Condvar,
+}
+
+struct ApplicationPoolState<A> {
+    idle: Vec<Box<A>>,
+    // Includes idle and leased applications, as well as builds in progress.
+    live: usize,
+}
+
+impl<A: 'static> ApplicationPool<A> {
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            state: Mutex::new(ApplicationPoolState {
+                idle: Vec::new(),
+                live: 0,
+            }),
+            available: Condvar::new(),
+        }
+    }
+
+    fn lease(&'static self, build: impl FnOnce() -> Box<A>) -> ApplicationLease<A> {
+        let application = {
+            let mut state = self
+                .available
+                .wait_while(self.state.lock().unwrap(), |state| {
+                    state.idle.is_empty() && state.live >= self.limit
+                })
+                .unwrap();
+            let application = state.idle.pop();
+            if application.is_none() {
+                state.live += 1;
+            }
+            application
+        };
+        // Reserve the slot before building outside the lock. The lease
+        // releases it even if construction panics.
+        let mut lease = ApplicationLease {
+            application,
+            pool: self,
+        };
+        if lease.application.is_none() {
+            lease.application = Some(build());
+        }
+        lease
+    }
+}
 
 /// An application borrowed from the pool until it is dropped.
 /// A test that panics mid-proof may leave its application in a state the next
 /// test should not inherit.
-pub struct ApplicationLease(Option<Box<App<'static>>>);
+pub struct ApplicationLease<A: 'static> {
+    application: Option<Box<A>>,
+    pool: &'static ApplicationPool<A>,
+}
 
-impl Deref for ApplicationLease {
-    type Target = App<'static>;
+impl<A> Deref for ApplicationLease<A> {
+    type Target = A;
 
     fn deref(&self) -> &Self::Target {
-        self.0.as_deref().unwrap()
+        self.application.as_deref().unwrap()
     }
 }
 
-impl Drop for ApplicationLease {
+impl<A> Drop for ApplicationLease<A> {
     fn drop(&mut self) {
-        if !thread::panicking() {
-            APPLICATIONS.lock().unwrap().push(self.0.take().unwrap());
+        if thread::panicking() {
+            drop(self.application.take());
+            self.pool.state.lock().unwrap().live -= 1;
+        } else {
+            self.pool
+                .state
+                .lock()
+                .unwrap()
+                .idle
+                .push(self.application.take().unwrap());
         }
+        self.pool.available.notify_one();
     }
 }
 
-pub fn application() -> ApplicationLease {
-    let application = APPLICATIONS.lock().unwrap().pop();
-    ApplicationLease(Some(application.unwrap_or_else(|| {
-        stamp::proof::new_application::<Pasta, WalletRank>(()).unwrap()
-    })))
+pub fn application() -> ApplicationLease<App<'static>> {
+    APPLICATIONS.lease(|| stamp::proof::new_application::<Pasta, WalletRank>(()).unwrap())
 }
 
 pub(crate) fn keyed_rng(name: &str, key: &[u8]) -> StdRng {

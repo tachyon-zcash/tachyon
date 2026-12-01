@@ -541,13 +541,6 @@ fn lift_moves_the_anchor_and_keeps_the_proof_valid() {
     let pool = PoolSim::shared();
     let (_, alice) = alice(app);
     let (digests, _) = alice.verify_covered(&[]).unwrap();
-    let descriptors: BTreeMap<_, _> = alice
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees = BTreeMap::from([(alice.fee, alice.fee_auth)]);
-    let fee_digest = alice.fee.digest(alice.fee_auth);
     let stamp = alice.stamp.clone();
     let lifted_to = BlockHeight(2);
 
@@ -565,48 +558,10 @@ fn lift_moves_the_anchor_and_keeps_the_proof_valid() {
     let mut bytes = Vec::new();
     stamp.write(&mut bytes).unwrap();
     let decoded = Stamp::<stamp::Uncompressed>::read(&*bytes).unwrap();
-    let lifted_decoded = decoded
-        .lift(rng, app, &descriptors, &fees, vec![span.clone()])
-        .unwrap();
+    let lifted_decoded = decoded.lift(rng, app, vec![span]).unwrap();
     assert_eq!(lifted_decoded.anchor, pool.block(lifted_to).anchor());
     assert_eq!(lifted_decoded.adjuncts, stamp.adjuncts);
     assert!(lifted_decoded.verify_proof(rng, app, digests).unwrap());
-
-    let foreign = random_action(rng).0;
-    let pair = *descriptors.values().next().unwrap();
-    let mismatched_descriptors = BTreeMap::from([(foreign, pair)]);
-    let mismatched = stamp
-        .lift(rng, app, &mismatched_descriptors, &fees, vec![span])
-        .unwrap();
-    assert!(
-        !mismatched
-            .verify_proof(rng, app, [foreign.digest(pair), fee_digest],)
-            .unwrap()
-    );
-}
-
-#[test]
-fn empty_lift_does_not_digest_invalid_coverage() {
-    let app = &application();
-    let rng = &mut StdRng::seed_from_u64(0);
-    let (_, bundle) = alice(app);
-    let mut invalid = bundle.clone().strip();
-    invalid.actions[0].descriptor.cv = value::Trapdoor::ZERO.commit(value::Positive::ZERO);
-    invalid.fee.cv_feemax = invalid.actions[0].descriptor.cv;
-    let descriptors = invalid
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees = BTreeMap::from([(invalid.fee, invalid.fee_auth)]);
-
-    // Even unusable coverage maps must not be inspected for an empty lift.
-    bundle
-        .stamp
-        .clone()
-        .lift(rng, app, &descriptors, &fees, vec![])
-        .unwrap();
-    bundle.lift(rng, app, &[invalid.as_dyn()], vec![]).unwrap();
 }
 
 #[test]

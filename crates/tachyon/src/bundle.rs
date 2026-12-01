@@ -653,41 +653,18 @@ impl Bundle<Stamp<stamp::Uncompressed>> {
     /// Successful construction does not guarantee that the lifted stamp
     /// verifies.
     ///
+    /// Empty `spans` leave the bundle unchanged.
+    ///
     /// # Errors
     ///
     /// Returns [`ragu::Error`] if a proof-system operation fails.
-    /// Empty `spans` leave the bundle unchanged.
-    ///
-    /// # Panics
-    ///
-    /// Panics when digesting a hand-built bundle holding an identity `cv` or
-    /// `rk`.
     pub fn lift<RNG: CryptoRng>(
         self,
         rng: &mut RNG,
         app: &App<'_>,
-        adjuncts: &[&Bundle<dyn StampState>],
         spans: Vec<ragu::Pcd<Pasta, WalletRank, pool::AnchorSpan>>,
     ) -> Result<Self, ragu::Error> {
-        if spans.is_empty() {
-            return Ok(self);
-        }
-        let covered = iter::once(self.as_dyn()).chain(adjuncts.iter().copied());
-        let mut descriptors = BTreeMap::new();
-        let mut fee_descriptors = BTreeMap::new();
-        for bundle in covered {
-            descriptors.extend(
-                bundle
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams)),
-            );
-            fee_descriptors.insert(bundle.fee, bundle.fee_auth);
-        }
-        let stamp = self
-            .stamp
-            .lift(rng, app, &descriptors, &fee_descriptors, spans)?;
-
+        let stamp = self.stamp.lift(rng, app, spans)?;
         Ok(Self { stamp, ..self })
     }
 }
