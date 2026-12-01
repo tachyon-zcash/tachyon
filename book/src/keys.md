@@ -1,8 +1,8 @@
 # Key Hierarchy
 
-Tachyon simplifies the Zcash key hierarchy by removing key diversification, viewing keys, and payment addresses from the core protocol. These capabilities are handled by higher-level wallet software through out-of-band payment protocols.[^out-of-band]
+Tachyon simplifies the Zcash key hierarchy by removing key diversification, viewing keys, and payment addresses from the core protocol. These capabilities are handled by the payment protocol layered above it: note data travels in-band as a memo committed to the transaction, and recipients locate it by tag through PIR rather than by trial decryption.[^payment-protocol]
 
-[^out-of-band]: See [Tachyaction at a Distance](https://seanbowe.com/blog/tachyaction-at-a-distance/) for the full design rationale behind out-of-band payments and the simplified key hierarchy.
+[^payment-protocol]: See [Tachyaction at a Distance](https://seanbowe.com/blog/tachyaction-at-a-distance/) for the original design rationale behind the simplified key hierarchy, written when payments were assumed to be out-of-band. The current payment protocol is sketched in [Deep Dive § Payment Protocol](./revisit.md#payment).
 
 ## Derivation
 
@@ -35,12 +35,12 @@ The payment key $\mathsf{pk}$ is then derived from both $\mathsf{ak}$ and $\math
 | ----- | ------- | ------- | --------- |
 | Root | Spending key ($\mathsf{sk}$) | Spending key ($\mathsf{sk}$) | Identical |
 | Auth | $\mathsf{ask} \to \mathsf{ak}$ | $\mathsf{ask} \to \mathsf{ak}$ | Identical (RedPallas) |
-| Viewing | Full viewing key ($\mathsf{ak}, \mathsf{nk}, \mathsf{rivk}$) | **Removed** | Out-of-band |
-| Incoming | $\mathsf{dk}, \mathsf{ivk}, \mathsf{ovk}$ | **Removed** | Out-of-band |
+| Viewing | Full viewing key ($\mathsf{ak}, \mathsf{nk}, \mathsf{rivk}$) | **Removed** | Payment protocol; selective disclosure not yet specified |
+| Incoming | $\mathsf{dk}, \mathsf{ivk}, \mathsf{ovk}$ | **Removed** | Payment protocol: per-sender ML-KEM keys, per-note tags, PIR |
 | Address | Diversifier $d$, transmission key $\mathsf{pk_d}$ | $\mathsf{pk} = \text{Poseidon}(\mathsf{ak}_x, \mathsf{ak}_y, \mathsf{nk})$ | No diversification; binds to pak |
 | Proof authorization | Not separated | $\mathsf{pak} = (\mathsf{ak}, \mathsf{nk})$ | Authorize proofs for all notes |
 
-The key insight is that removing in-band secret distribution (on-chain ciphertexts) eliminates the need for viewing keys, diversified addresses, and the entire key tree that supports them.
+The key insight is that removing per-action note ciphertexts from the shielded protocol eliminates the need for viewing keys, diversified addresses, and the entire key tree that supports them. Secret distribution remains in-band, but as payment-protocol data carried opaquely in the bundle's [memo](./bundle.md#bundle-body), not as a structure the shielded protocol defines.
 
 ## Long-lived Keys
 
@@ -99,7 +99,9 @@ where $(\mathsf{ak}_x, \mathsf{ak}_y)$ are the affine coordinates of the spend v
 
 Deriving $\mathsf{pk}$ from $(\mathsf{ak}, \mathsf{nk})$ binds the payment key to the full proof authorizing key. Since $\mathsf{pk}$ is committed in the note commitment $\mathsf{cm}$, the accumulator membership check transitively pins both $\mathsf{ak}$ and $\mathsf{nk}$. A wrong $\mathsf{nk}$ produces a wrong $\mathsf{pk}$, a wrong $\mathsf{cm}$, and accumulator inclusion fails.
 
-$\mathsf{pk}$ is deterministic in $(\mathsf{ak}, \mathsf{nk})$, so unlinkability comes from **minting a fresh address per sender**: a receiver walks its wallet-standard derivation path to a freshly indexed $(\mathsf{ak}, \mathsf{nk})$ pair and hands the sender the $\mathsf{pk}$ that follows. The index sits above $\mathsf{sk}$ rather than between $\mathsf{sk}$ and $(\mathsf{ak}, \mathsf{nk})$, so the concrete path is a wallet-standard concern; the protocol requires only that the resulting keys be indistinguishable from randomly sampled ones. Transfer proofs never constrain the derivation. Address distribution is handled out of band (ZIP 321 payment requests, ZIP 324 URI encapsulated payments).
+$\mathsf{pk}$ is deterministic in $(\mathsf{ak}, \mathsf{nk})$, so unlinkability comes from **minting a fresh address per sender**: a receiver walks its wallet-standard derivation path to a freshly indexed $(\mathsf{ak}, \mathsf{nk})$ pair and hands the sender the $\mathsf{pk}$ that follows. The index sits above $\mathsf{sk}$ rather than between $\mathsf{sk}$ and $(\mathsf{ak}, \mathsf{nk})$, so the concrete path is a wallet-standard concern; the protocol requires only that the resulting keys be indistinguishable from randomly sampled ones. Transfer proofs never constrain the derivation. Address distribution remains off-chain (ZIP 321 payment requests, ZIP 324 URI encapsulated payments, or an introduction service); what travels in-band is the note data, the KEM ciphertext on a first-contact transaction, and periodically posted wallet state for recovery from seed.[^address-distribution]
+
+[^address-distribution]: In the payment protocol, the full address also carries a per-sender ML-KEM encapsulation key. See [Deep Dive § Full Payment Address](./revisit.md#address) and [Deep Dive § Note Discovery](./revisit.md#discovery).
 
 Freshness is receiver-minted by necessity, not by choice of API. A sender-chosen tweak would need $\mathsf{pk}$ to admit one, and $\mathsf{pk}$ is a hash-based commitment deliberately: the diversified-base trick behind Orchard's $\mathsf{pk_d}$ has no known secure analogue under lattice assumptions, and publishing $\mathsf{ak}$ to senders would expose harvest-now-decrypt-later risk. A hash admits no tweak.
 
