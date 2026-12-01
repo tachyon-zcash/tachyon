@@ -15,35 +15,55 @@ pub mod pool;
 pub mod qr;
 pub mod wallet;
 
-/// Applications that are not currently leased.
-static APPLICATIONS: Mutex<Vec<Box<App<'static>>>> = Mutex::new(Vec::new());
+static APPLICATIONS: ApplicationPool<App<'static>> = ApplicationPool::new();
 
-/// An application borrowed from the pool until it is dropped.
-/// A test that panics mid-proof may leave its application in a state the next
-/// test should not inherit.
-pub struct ApplicationLease(Option<Box<App<'static>>>);
+/// Applications of one profile that are not currently leased.
+struct ApplicationPool<A>(Mutex<Vec<Box<A>>>);
 
-impl Deref for ApplicationLease {
-    type Target = App<'static>;
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_deref().unwrap()
+impl<A> ApplicationPool<A> {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
     }
-}
 
-impl Drop for ApplicationLease {
-    fn drop(&mut self) {
-        if !thread::panicking() {
-            APPLICATIONS.lock().unwrap().push(self.0.take().unwrap());
+    fn lease(&'static self, build: impl FnOnce() -> Box<A>) -> ApplicationLease<A> {
+        let application = self.0.lock().unwrap().pop();
+        ApplicationLease {
+            application: Some(application.unwrap_or_else(build)),
+            pool: self,
         }
     }
 }
 
-pub fn application() -> ApplicationLease {
-    let application = APPLICATIONS.lock().unwrap().pop();
-    ApplicationLease(Some(application.unwrap_or_else(|| {
-        stamp::proof::new_application::<Pasta, WalletRank>(()).unwrap()
-    })))
+/// An application borrowed from the pool until it is dropped.
+/// A test that panics mid-proof may leave its application in a state the next
+/// test should not inherit.
+pub struct ApplicationLease<A: 'static> {
+    application: Option<Box<A>>,
+    pool: &'static ApplicationPool<A>,
+}
+
+impl<A> Deref for ApplicationLease<A> {
+    type Target = A;
+
+    fn deref(&self) -> &Self::Target {
+        self.application.as_deref().unwrap()
+    }
+}
+
+impl<A> Drop for ApplicationLease<A> {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            self.pool
+                .0
+                .lock()
+                .unwrap()
+                .push(self.application.take().unwrap());
+        }
+    }
+}
+
+pub fn application() -> ApplicationLease<App<'static>> {
+    APPLICATIONS.lease(|| stamp::proof::new_application::<Pasta, WalletRank>(()).unwrap())
 }
 
 pub(crate) fn keyed_rng(name: &str, key: &[u8]) -> StdRng {
