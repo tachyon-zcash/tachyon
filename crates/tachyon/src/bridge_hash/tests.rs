@@ -12,8 +12,8 @@ fn bridge_hash_matches_application() {
     let app = new_application().unwrap();
     for commitment in [
         TachygramSetCommit::default(),
-        TachygramSetPoly::from_iter([Tachygram::from(Fp::from(7))]).commit(),
-        TachygramSetPoly::from_iter([Tachygram::from(Fp::from(3)), Tachygram::from(Fp::from(19))])
+        TachygramSetPoly::from(Tachygram::from(Fp::from(7))).commit(),
+        TachygramSetPoly::from((Tachygram::from(Fp::from(3)), Tachygram::from(Fp::from(19))))
             .commit(),
     ] {
         let point = commitment.into();

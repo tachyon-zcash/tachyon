@@ -2,6 +2,7 @@
 
 use core::iter;
 
+use ragu::{Polynomial, WalletRank};
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 
 use super::*;
@@ -21,7 +22,9 @@ fn verify_side(
     u: &Polynomial<Fp, WalletRank>,
     h: &Polynomial<Fp, WalletRank>,
 ) {
-    let q = multiset::encode(points.iter().map(|&(abscissa, _)| abscissa));
+    let q = Polynomial::<Fp, WalletRank>::from_coeffs(multiset::encode(
+        points.iter().map(|&(abscissa, _)| abscissa),
+    ));
     let [u_degree, q_degree, h_degree] = [u, &q, h].map(|poly| {
         poly.iter_stored_coeffs()
             .last()
@@ -54,7 +57,13 @@ fn the_decomposition_holds_on_both_sides() {
         .take(300)
         .collect();
         let (u, h) = decomposition(points.iter().copied(), class, discriminant).unwrap();
-        verify_side(&points, class, discriminant, &u, &h);
+        verify_side(
+            &points,
+            class,
+            discriminant,
+            &Polynomial::from_coeffs(u),
+            &Polynomial::from_coeffs(h),
+        );
     }
 }
 
@@ -63,7 +72,14 @@ fn an_all_zero_side_takes_the_vanishing_polynomial() {
     let rng = &mut StdRng::seed_from_u64(35);
     let discriminant = Fp::random(|bytes| rng.fill_bytes(bytes));
     let points = [(-discriminant, Fp::ZERO)];
-    let (u, h) = decomposition(points, Fp::ONE, discriminant).unwrap();
+    let (u_coeffs, h_coeffs) = decomposition(points, Fp::ONE, discriminant).unwrap();
+    let u = Polynomial::from_coeffs(u_coeffs);
     assert_eq!(dense(&u), [discriminant, Fp::ONE]);
-    verify_side(&points, Fp::ONE, discriminant, &u, &h);
+    verify_side(
+        &points,
+        Fp::ONE,
+        discriminant,
+        &u,
+        &Polynomial::from_coeffs(h_coeffs),
+    );
 }

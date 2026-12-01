@@ -53,12 +53,9 @@
 
 extern crate alloc;
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 
-use ragu::{
-    Polynomial, WalletRank,
-    udon::{field::Field as _, polynomial::fold_weighted},
-};
+use ragu::udon::{field::Field as _, polynomial::fold_weighted};
 
 use crate::pasta::Fp;
 
@@ -66,37 +63,36 @@ pub(crate) const NON_RESIDUE: Fp = Fp::new(ragu::udon::fp_hex!(
     "0x0000000000000000000000000000000000000000000000000000000000000002"
 ));
 
-/// Encode the provided indexed members.
+/// Encode the provided indexed members, returning the coefficients from the
+/// constant term up: three per member and one more.
 #[expect(
     clippy::expect_used,
     reason = "the padding supplies all four shifts, each with a weight and room in the output"
 )]
-pub(crate) fn encode(members: impl IntoIterator<Item = (u64, Fp)>) -> Polynomial<Fp, WalletRank> {
-    Polynomial::from_coeffs(
-        members
-            .into_iter()
-            .fold([Fp::ONE].to_vec(), |product, (idx, m)| {
-                let i = Fp::from(idx) + Fp::ONE;
-                let cubic = [
-                    m.pow_u64(3) - NON_RESIDUE,
-                    Fp::from(3) * i * m.square(),
-                    Fp::from(3) * i.square() * m,
-                    i.pow_u64(3),
-                ];
-                // Multiply by the cubic by weighting P, XP, X^2 P, and X^3 P.
-                let mut padded = vec![Fp::ZERO; 3];
-                padded.extend(product);
-                let shifted = [3, 2, 1, 0].map(|offset| {
-                    Fp::as_slice(padded.get(offset..).expect("padding covers the shift"))
-                });
-                let mut coeffs = vec![Fp::ZERO; padded.len()];
-                fold_weighted(
-                    &shifted,
-                    Fp::as_slice(&cubic),
-                    Fp::as_slice_mut(&mut coeffs),
-                )
-                .expect("the output fits every shift, with one weight per shift");
-                coeffs
-            }),
-    )
+pub(crate) fn encode(members: impl IntoIterator<Item = (u64, Fp)>) -> Vec<Fp> {
+    members
+        .into_iter()
+        .fold([Fp::ONE].to_vec(), |product, (idx, m)| {
+            let i = Fp::from(idx) + Fp::ONE;
+            let cubic = [
+                m.pow_u64(3) - NON_RESIDUE,
+                Fp::from(3) * i * m.square(),
+                Fp::from(3) * i.square() * m,
+                i.pow_u64(3),
+            ];
+            // Multiply by the cubic by weighting P, XP, X^2 P, and X^3 P.
+            let mut padded = vec![Fp::ZERO; 3];
+            padded.extend(product);
+            let shifted = [3, 2, 1, 0].map(|offset| {
+                Fp::as_slice(padded.get(offset..).expect("padding covers the shift"))
+            });
+            let mut coeffs = vec![Fp::ZERO; padded.len()];
+            fold_weighted(
+                &shifted,
+                Fp::as_slice(&cubic),
+                Fp::as_slice_mut(&mut coeffs),
+            )
+            .expect("the output fits every shift, with one weight per shift");
+            coeffs
+        })
 }

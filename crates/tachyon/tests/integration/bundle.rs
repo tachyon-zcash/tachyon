@@ -1003,8 +1003,7 @@ fn auth_digest_invariants() {
     let mut anchor = stamped.clone();
     anchor.stamp.anchor = Anchor::random(rng);
     let mut tachygram_set = stamped.clone();
-    tachygram_set.stamp.tachygram_set =
-        TachygramSetPoly::from_iter([Tachygram::random(rng)]).commit();
+    tachygram_set.stamp.tachygram_set = TachygramSetPoly::from(Tachygram::random(rng)).commit();
     let mut proof = stamped.clone();
     proof.stamp.proof = alice(app).1.stamp.proof;
     let mut fee_change = stamped;

@@ -9,12 +9,14 @@
 //! its fewer than $2^{14}$ members.
 //! The wrappers accept arbitrary polynomials and points.
 
-use core::iter;
+extern crate alloc;
+
+use alloc::vec::Vec;
 
 use corez::io::{self, Read, Write};
-use derive_more::{AsRef, Debug, Eq as TotalEq, From, Into, PartialEq};
+use derive_more::{AsRef, Debug, Display, Eq as TotalEq, Error, From, Into, PartialEq};
 use ragu::{
-    Cycle as _, Polynomial, WalletRank,
+    Cycle as _, Polynomial, Rank as _, WalletRank,
     pasta::Pasta,
     udon::curve::{Affine as _, Projective as _},
 };
@@ -26,6 +28,37 @@ use crate::{
     pasta::{EpAffine, EqAffine, Fp},
     serialization,
 };
+
+/// A polynomial would need more coefficients than `WalletRank` holds.
+#[derive(Clone, Copy, Debug, Display, Error, PartialEq, TotalEq)]
+#[display("polynomial exceeds WalletRank")]
+pub struct RankExceeded;
+
+impl RankExceeded {
+    /// The polynomial with these coefficients, from the constant term up, if
+    /// they fit `WalletRank`.
+    pub(crate) fn polynomial_from_coeffs(
+        coeffs: Vec<Fp>,
+    ) -> Result<Polynomial<Fp, WalletRank>, Self> {
+        if coeffs.len() > WalletRank::num_coeffs() {
+            return Err(Self);
+        }
+        Ok(Polynomial::from_coeffs(coeffs))
+    }
+
+    /// The set polynomial of the members `iter` yields, if it fits
+    /// `WalletRank`. Counts the members before encoding them: the polynomial
+    /// has one more coefficient.
+    fn set_polynomial(
+        iter: impl IntoIterator<Item = Fp>,
+    ) -> Result<Polynomial<Fp, WalletRank>, Self> {
+        let members: Vec<Fp> = iter.into_iter().collect();
+        if members.len() >= WalletRank::num_coeffs() {
+            return Err(Self);
+        }
+        Self::polynomial_from_coeffs(multiset::encode(members))
+    }
+}
 
 /// Accumulator of a tachygram set, the Pedersen commitment to its
 /// [`TachygramSetPoly`] ([Injectivity](self#injectivity)).
@@ -75,7 +108,7 @@ impl TachygramSetCommit {
 impl Default for TachygramSetCommit {
     /// A commitment to an empty set.
     fn default() -> Self {
-        iter::empty().collect::<TachygramSetPoly>().commit()
+        TachygramSetPoly::default().commit()
     }
 }
 
@@ -89,18 +122,18 @@ pub struct ActionSetCommit(EqAffine);
 #[derive(AsRef, Clone, Copy, Debug, From, Into, PartialEq, TotalEq)]
 pub struct AnchorSetCommit(EqAffine);
 
-/// Set polynomial of a tachygram set (members encoded as roots).
+/// Set polynomial of a tachygram set.
 ///
 /// Members are [`Tachygram`] values from one stamp, or from the multiset sum of
 /// several stamps when a step multiplies their polynomials.
 #[derive(AsRef, Clone, Debug, Into)]
 pub struct TachygramSetPoly(Polynomial<Fp, WalletRank>);
 
-/// Set polynomial with one root per [`ActionDigest`] or fee digest.
+/// Set polynomial of a stamp's [`ActionDigest`] and fee digest set.
 #[derive(AsRef, Clone, Debug, Into)]
 pub struct ActionSetPoly(Polynomial<Fp, WalletRank>);
 
-/// Set polynomial with one root per member [`Anchor`] of a span.
+/// Set polynomial of an anchor span's member [`Anchor`] set.
 #[derive(AsRef, Clone, Debug, Into)]
 pub struct AnchorSetPoly(Polynomial<Fp, WalletRank>);
 
@@ -119,9 +152,21 @@ impl AnchorSetPoly {
     }
 }
 
-impl FromIterator<Anchor> for AnchorSetPoly {
+impl FromIterator<Anchor> for Result<AnchorSetPoly, RankExceeded> {
+    /// # Errors
+    ///
+    /// Returns [`RankExceeded`] if there are `WalletRank::num_coeffs()` or
+    /// more members.
     fn from_iter<I: IntoIterator<Item = Anchor>>(iter: I) -> Self {
-        Self(multiset::encode(iter.into_iter().map(Fp::from)))
+        RankExceeded::set_polynomial(iter.into_iter().map(Fp::from)).map(AnchorSetPoly)
+    }
+}
+
+impl From<Anchor> for AnchorSetPoly {
+    /// The set of one anchor.
+    #[expect(clippy::expect_used, reason = "one member fits WalletRank")]
+    fn from(anchor: Anchor) -> Self {
+        Self(RankExceeded::set_polynomial([Fp::from(anchor)]).expect("one member fits WalletRank"))
     }
 }
 
@@ -163,14 +208,63 @@ impl ActionSetPoly {
     }
 }
 
-impl FromIterator<ActionDigest> for ActionSetPoly {
+impl FromIterator<ActionDigest> for Result<ActionSetPoly, RankExceeded> {
+    /// # Errors
+    ///
+    /// Returns [`RankExceeded`] if there are `WalletRank::num_coeffs()` or
+    /// more members.
     fn from_iter<I: IntoIterator<Item = ActionDigest>>(iter: I) -> Self {
-        Self(multiset::encode(iter.into_iter().map(Fp::from)))
+        RankExceeded::set_polynomial(iter.into_iter().map(Fp::from)).map(ActionSetPoly)
     }
 }
 
-impl FromIterator<Tachygram> for TachygramSetPoly {
-    fn from_iter<I: IntoIterator<Item = Tachygram>>(iter: I) -> Self {
-        Self(multiset::encode(iter.into_iter().map(Fp::from)))
+impl From<ActionDigest> for ActionSetPoly {
+    /// The set of one action digest.
+    #[expect(clippy::expect_used, reason = "one member fits WalletRank")]
+    fn from(digest: ActionDigest) -> Self {
+        Self(RankExceeded::set_polynomial([Fp::from(digest)]).expect("one member fits WalletRank"))
     }
 }
+
+impl FromIterator<Tachygram> for Result<TachygramSetPoly, RankExceeded> {
+    /// # Errors
+    ///
+    /// Returns [`RankExceeded`] if there are `WalletRank::num_coeffs()` or
+    /// more members.
+    fn from_iter<I: IntoIterator<Item = Tachygram>>(iter: I) -> Self {
+        RankExceeded::set_polynomial(iter.into_iter().map(Fp::from)).map(TachygramSetPoly)
+    }
+}
+
+impl Default for TachygramSetPoly {
+    /// The empty set.
+    #[expect(clippy::expect_used, reason = "the empty set fits WalletRank")]
+    fn default() -> Self {
+        Self(RankExceeded::set_polynomial([]).expect("the empty set fits WalletRank"))
+    }
+}
+
+impl From<Tachygram> for TachygramSetPoly {
+    /// The set of one tachygram.
+    #[expect(clippy::expect_used, reason = "one member fits WalletRank")]
+    fn from(tachygram: Tachygram) -> Self {
+        Self(
+            RankExceeded::set_polynomial([Fp::from(tachygram)])
+                .expect("one member fits WalletRank"),
+        )
+    }
+}
+
+impl From<(Tachygram, Tachygram)> for TachygramSetPoly {
+    /// The set of two tachygrams.
+    #[expect(clippy::expect_used, reason = "two members fit WalletRank")]
+    fn from((first, second): (Tachygram, Tachygram)) -> Self {
+        Self(
+            RankExceeded::set_polynomial([Fp::from(first), Fp::from(second)])
+                .expect("two members fit WalletRank"),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

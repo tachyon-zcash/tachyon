@@ -66,7 +66,8 @@ fn qr_stamp_intake_seed_rejects_an_empty_stamp() {
                     EpochIndex::new(3),
                     discriminant,
                     &[],
-                ),
+                )
+                .unwrap(),
             )
             .err(),
         Some(ragu::Error::InvalidWitness(err)) if err.to_string() == "division by zero"
@@ -96,7 +97,8 @@ fn qr_intake_split_partitions_the_contents_by_class() {
     let non_residue_commit = non_residue
         .iter()
         .copied()
-        .collect::<TachygramSetPoly>()
+        .collect::<Result<TachygramSetPoly, _>>()
+        .unwrap()
         .commit();
     let non_residue_hash =
         TachygramSetBridge::from(app.bridge_hash(non_residue_commit.into()).unwrap());
@@ -118,14 +120,16 @@ fn qr_intake_split_partitions_the_contents_by_class() {
                 residue
                     .iter()
                     .copied()
-                    .collect::<TachygramSetPoly>()
+                    .collect::<Result<TachygramSetPoly, _>>()
+                    .unwrap()
                     .commit()
             ),
             EqAffine::from(
                 non_residue
                     .iter()
                     .copied()
-                    .collect::<TachygramSetPoly>()
+                    .collect::<Result<TachygramSetPoly, _>>()
+                    .unwrap()
                     .commit()
             ),
         ]
@@ -145,7 +149,7 @@ fn qr_intake_split_rejects_a_forged_partition() {
     let members = root.members;
 
     let split = disc.split(&members);
-    let (half, _residue) = witness::qr_intake_split((*root.pcd.data(), ()), &split);
+    let (half, _residue) = witness::qr_intake_split((*root.pcd.data(), ()), &split).unwrap();
     let split_witness = (half.clone(), half);
     let (forged, ()) = app
         .fuse(
@@ -179,7 +183,7 @@ fn qr_intake_split_rejects_an_empty_intake() {
             .fuse(
                 rng,
                 qr::QrIntakeSplit,
-                witness::qr_intake_split((*intake.pcd.data(), ()), &split),
+                witness::qr_intake_split((*intake.pcd.data(), ()), &split).unwrap(),
                 intake.pcd,
                 app.bootstrap_proof().clone().carry::<()>(()),
             )
@@ -208,10 +212,11 @@ fn qr_side_descend_rejects_a_split_into_the_same_set() {
         .seed(
             rng,
             qr::QrStampIntakeSeed,
-            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &[member, member]),
+            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &[member, member])
+                .unwrap(),
         )
         .unwrap();
-    let half = TachygramSetPoly::from_iter([member]);
+    let half = TachygramSetPoly::from(member);
     let (sides, ()) = app
         .fuse(
             rng,
@@ -565,7 +570,13 @@ fn oversized_qr_bucket_seals_refuses_its_members_and_opens_from_a_tree() {
     assert_eq!(bucket_profile.depth, u32::BITS);
     assert_eq!(
         bucket.pcd.commitments()[1],
-        EqAffine::from(members.into_iter().collect::<TachygramSetPoly>().commit())
+        EqAffine::from(
+            members
+                .into_iter()
+                .collect::<Result<TachygramSetPoly, _>>()
+                .unwrap()
+                .commit()
+        )
     );
     for member in [exceptional, companion] {
         let witness = witness::qr_unspent_init((*bucket.pcd.data(), ()), Tachygram::from(member));
@@ -604,7 +615,8 @@ fn qr_side_select_checks_the_exceptional_value_at_its_depth() {
             .seed(
                 rng,
                 qr::QrStampIntakeSeed,
-                witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &members),
+                witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &members)
+                    .unwrap(),
             )
             .unwrap();
 
@@ -630,7 +642,7 @@ fn qr_side_select_checks_the_exceptional_value_at_its_depth() {
             .fuse(
                 rng,
                 qr::QrIntakeSplit,
-                witness::qr_intake_split((*intake.pcd.data(), ()), &split),
+                witness::qr_intake_split((*intake.pcd.data(), ()), &split).unwrap(),
                 intake.pcd.clone(),
                 app.bootstrap_proof().clone().carry::<()>(()),
             )
@@ -654,8 +666,8 @@ fn qr_side_select_checks_the_exceptional_value_at_its_depth() {
                 *member != exceptional && class == QrClass::Residue
             });
         let split_witness = (
-            non_residue.into_iter().collect(),
-            residue.into_iter().collect(),
+            non_residue.into_iter().collect::<Result<_, _>>().unwrap(),
+            residue.into_iter().collect::<Result<_, _>>().unwrap(),
         );
         let (sides, ()) = app
             .fuse(
@@ -698,7 +710,8 @@ fn qr_side_descend_carries_each_side_one_level_down() {
                 exceptional_epoch,
                 exceptional_discriminant,
                 &exceptional_members,
-            ),
+            )
+            .unwrap(),
         )
         .unwrap();
     let exceptional_data = *exceptional_root.data();
@@ -707,7 +720,7 @@ fn qr_side_descend_carries_each_side_one_level_down() {
         .fuse(
             rng,
             qr::QrIntakeSplit,
-            witness::qr_intake_split((*exceptional_root.data(), ()), &exceptional_split),
+            witness::qr_intake_split((*exceptional_root.data(), ()), &exceptional_split).unwrap(),
             exceptional_root,
             app.bootstrap_proof().clone().carry::<()>(()),
         )
@@ -781,7 +794,8 @@ fn qr_side_descend_carries_each_side_one_level_down() {
                     side_members
                         .iter()
                         .copied()
-                        .collect::<TachygramSetPoly>()
+                        .collect::<Result<TachygramSetPoly, _>>()
+                        .unwrap()
                         .commit()
                 )
             );
@@ -839,10 +853,10 @@ fn qr_side_descend_matches_selection_metadata() {
         .seed(
             rng,
             qr::QrStampIntakeSeed,
-            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &members),
+            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &members).unwrap(),
         )
         .unwrap();
-    let (non_residue, residue) = witness::qr_intake_split((*root.data(), ()), &split);
+    let (non_residue, residue) = witness::qr_intake_split((*root.data(), ()), &split).unwrap();
     let (sides, ()) = app
         .fuse(
             rng,
@@ -894,7 +908,8 @@ fn qr_side_descend_matches_selection_metadata() {
                     other_epoch,
                     other_discriminant,
                     other_members,
-                ),
+                )
+                .unwrap(),
             )
             .unwrap();
         let foreign_split = other_discriminant.split(other_members);
@@ -902,7 +917,7 @@ fn qr_side_descend_matches_selection_metadata() {
             .fuse(
                 rng,
                 qr::QrIntakeSplit,
-                witness::qr_intake_split((*foreign_root.data(), ()), &foreign_split),
+                witness::qr_intake_split((*foreign_root.data(), ()), &foreign_split).unwrap(),
                 foreign_root,
                 app.bootstrap_proof().clone().carry::<()>(()),
             )
@@ -986,8 +1001,16 @@ fn qr_side_descend_rejects_a_child_short_of_a_member() {
     let smuggled = short_residue.pop().unwrap();
     padded_non_residue.push(smuggled);
     let split_witness = (
-        padded_non_residue.iter().copied().collect(),
-        short_residue.iter().copied().collect(),
+        padded_non_residue
+            .iter()
+            .copied()
+            .collect::<Result<_, _>>()
+            .unwrap(),
+        short_residue
+            .iter()
+            .copied()
+            .collect::<Result<_, _>>()
+            .unwrap(),
     );
     let (sides, ()) = app
         .fuse(
@@ -1055,7 +1078,8 @@ fn qr_side_descend_rejects_a_child_short_of_a_member() {
             padded_non_residue
                 .iter()
                 .copied()
-                .collect::<TachygramSetPoly>()
+                .collect::<Result<TachygramSetPoly, _>>()
+                .unwrap()
                 .commit()
         )
     );
@@ -1076,7 +1100,7 @@ fn qr_side_descend_refuses_a_full_register() {
     assert_eq!(profile, qr_profile_of(absent, disc, u32::BITS));
 
     let split = disc.at(profile.depth).split(&intake.members);
-    let split_witness = witness::qr_intake_split((*intake.pcd.data(), ()), &split);
+    let split_witness = witness::qr_intake_split((*intake.pcd.data(), ()), &split).unwrap();
     let (sides, ()) = app
         .fuse(
             rng,
@@ -1121,7 +1145,8 @@ fn qr_intake_merge_joins_two_spans() {
         .seed(
             rng,
             qr::QrStampIntakeSeed,
-            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &left_members),
+            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &left_members)
+                .unwrap(),
         )
         .unwrap();
     let junction = left.data().2;
@@ -1129,13 +1154,15 @@ fn qr_intake_merge_joins_two_spans() {
         .seed(
             rng,
             qr::QrStampIntakeSeed,
-            witness::qr_stamp_intake_seed(((), ()), junction, epoch, discriminant, &right_members),
+            witness::qr_stamp_intake_seed(((), ()), junction, epoch, discriminant, &right_members)
+                .unwrap(),
         )
         .unwrap();
     let end = right.data().2;
 
     let witness =
-        witness::qr_intake_merge((*left.data(), *right.data()), &left_members, &right_members);
+        witness::qr_intake_merge((*left.data(), *right.data()), &left_members, &right_members)
+            .unwrap();
     let (merged, ()) = app
         .fuse(rng, qr::QrIntakeMerge, witness, left, right)
         .unwrap();
@@ -1144,7 +1171,8 @@ fn qr_intake_merge_joins_two_spans() {
         .iter()
         .chain(&right_members)
         .copied()
-        .collect::<TachygramSetPoly>();
+        .collect::<Result<TachygramSetPoly, _>>()
+        .unwrap();
     assert_eq!(
         *merged.data(),
         (epoch, start, end, discriminant, QrProfile::ROOT)
@@ -1166,7 +1194,8 @@ fn qr_intake_merge_rejects_mismatched_inputs() {
         .seed(
             rng,
             qr::QrStampIntakeSeed,
-            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &left_members),
+            witness::qr_stamp_intake_seed(((), ()), start, epoch, discriminant, &left_members)
+                .unwrap(),
         )
         .unwrap();
     let junction = left.data().2;
@@ -1201,7 +1230,8 @@ fn qr_intake_merge_rejects_mismatched_inputs() {
                     right_epoch,
                     right_discriminant,
                     &right_members,
-                ),
+                )
+                .unwrap(),
             )
             .unwrap();
         let (forged, ()) = app
@@ -1212,7 +1242,8 @@ fn qr_intake_merge_rejects_mismatched_inputs() {
                     (*left.data(), *right.data()),
                     &left_members,
                     &right_members,
-                ),
+                )
+                .unwrap(),
                 left.clone(),
                 right,
             )
@@ -1227,7 +1258,8 @@ fn qr_intake_merge_rejects_mismatched_inputs() {
         .seed(
             rng,
             qr::QrStampIntakeSeed,
-            witness::qr_stamp_intake_seed(((), ()), junction, epoch, discriminant, &right_members),
+            witness::qr_stamp_intake_seed(((), ()), junction, epoch, discriminant, &right_members)
+                .unwrap(),
         )
         .unwrap();
     let partition = discriminant.split(&left_members);
@@ -1235,7 +1267,7 @@ fn qr_intake_merge_rejects_mismatched_inputs() {
         .fuse(
             rng,
             qr::QrIntakeSplit,
-            witness::qr_intake_split((*left.data(), ()), &partition),
+            witness::qr_intake_split((*left.data(), ()), &partition).unwrap(),
             left,
             app.bootstrap_proof().clone().carry::<()>(()),
         )
@@ -1274,7 +1306,8 @@ fn qr_intake_merge_rejects_mismatched_inputs() {
                 (*deeper.data(), *right.data()),
                 &deeper_members,
                 &right_members,
-            ),
+            )
+            .unwrap(),
             deeper,
             right,
         )
@@ -1358,7 +1391,7 @@ fn qr_empty_intake_seed_spans_a_stampless_epoch() {
     assert_eq!(profile, QrProfile::ROOT);
     assert_eq!(
         bucket.pcd.commitments()[1],
-        EqAffine::from(iter::empty().collect::<TachygramSetPoly>().commit())
+        EqAffine::from(TachygramSetPoly::default().commit())
     );
 
     let left = pool.unspent(app, (epoch2, epoch3), |_| nf2);
@@ -1368,7 +1401,7 @@ fn qr_empty_intake_seed_spans_a_stampless_epoch() {
         .fuse(
             rng,
             UnspentFuse,
-            witness::unspent_fuse((*left.data(), *right.data()), &[nf2], &[nf3]),
+            witness::unspent_fuse((*left.data(), *right.data()), &[nf2], &[nf3]).unwrap(),
             left,
             right,
         )
@@ -1379,7 +1412,7 @@ fn qr_empty_intake_seed_spans_a_stampless_epoch() {
     assert_eq!(fused_anchor_next, entry4);
     assert_eq!(
         fused.commitments()[0],
-        EqAffine::from(NfSeqPoly::new(epoch2, &[nf2, nf3]).commit())
+        EqAffine::from(NfSeqPoly::new(epoch2, &[nf2, nf3]).unwrap().commit())
     );
     assert!(app.verify_uncompressed(&fused, &mut *rng).unwrap());
 }
@@ -1527,7 +1560,8 @@ fn qr_spendable_init_rejects_a_bucket_that_does_not_match_the_segment() {
                 epoch1,
                 discriminant,
                 &members,
-            ),
+            )
+            .unwrap(),
         )
         .unwrap();
     let elsewhere = QrIntakeEntry {
@@ -1648,7 +1682,8 @@ fn qr_unspent_init_rejects_corrupted_inputs() {
                 *sequence = NfSeqPoly::new(
                     epoch,
                     &[Nullifier::from(Fp::random(|bytes| rng.fill_bytes(bytes)))],
-                );
+                )
+                .unwrap();
                 forged
             },
             "a sequence with a foreign nullifier",
@@ -1819,7 +1854,7 @@ fn qr_unspent_init_accepts_buckets_at_every_depth() {
         );
         assert_eq!(
             segment.commitments()[0],
-            EqAffine::from(NfSeqPoly::new(epoch0, &[nf]).commit())
+            EqAffine::from(NfSeqPoly::new(epoch0, &[nf]).unwrap().commit())
         );
         assert!(app.verify_uncompressed(&segment, &mut *rng).unwrap());
     }
@@ -1843,7 +1878,8 @@ fn unspent_lift_carries_a_spendable() {
         (*segment.data(), *bucket.pcd.data()),
         mk.derive_nullifier(epoch2).into(),
         &[mk.derive_nullifier(epoch1)],
-    );
+    )
+    .unwrap();
     let lifted = app
         .fuse(rng, UnspentLift, lift, segment, bucket.pcd)
         .unwrap()
@@ -1872,17 +1908,19 @@ fn unspent_lift_rejects_invalid_extensions() {
     let segment = pool.unspent(app, (epoch0, epoch1), nf);
     let bucket = pool.epoch_bucket(app, epoch1);
     let past = pool.epoch_bucket(app, epoch2);
-    let honest = witness::unspent_lift((*segment.data(), *bucket.pcd.data()), nf1.into(), &[nf0]);
+    let honest =
+        witness::unspent_lift((*segment.data(), *bucket.pcd.data()), nf1.into(), &[nf0]).unwrap();
 
     for (lift_bucket, lift, expected) in [
         (
             &past,
-            witness::unspent_lift((*segment.data(), *past.pcd.data()), nf1.into(), &[nf0]),
+            witness::unspent_lift((*segment.data(), *past.pcd.data()), nf1.into(), &[nf0]).unwrap(),
             "a bucket from a later epoch",
         ),
         (
             &bucket,
-            witness::unspent_lift((*segment.data(), *bucket.pcd.data()), nf1.into(), &[nf1]),
+            witness::unspent_lift((*segment.data(), *bucket.pcd.data()), nf1.into(), &[nf1])
+                .unwrap(),
             "an extension that repeats the tested nullifier",
         ),
         (
@@ -1896,7 +1934,8 @@ fn unspent_lift_rejects_invalid_extensions() {
                         nf0,
                         Nullifier::from(Fp::random(|bytes| rng.fill_bytes(bytes))),
                     ],
-                );
+                )
+                .unwrap();
                 forged
             },
             "an extension with a foreign nullifier",
@@ -1911,7 +1950,8 @@ fn unspent_lift_rejects_invalid_extensions() {
                     (*segment.data(), *bucket.pcd.data()),
                     other_value,
                     &[nf0],
-                );
+                )
+                .unwrap();
                 *path = other_path;
                 *roots = other_roots;
                 forged
@@ -1943,7 +1983,8 @@ fn unspent_lift_rejects_invalid_extensions() {
                     (*segment.data(), *bucket.pcd.data()),
                     bucket.members[0],
                     &[nf0],
-                ),
+                )
+                .unwrap(),
                 segment,
                 bucket.pcd,
             )

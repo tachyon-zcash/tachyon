@@ -1,3 +1,5 @@
+use core::iter;
+
 use rand::{SeedableRng as _, rngs::StdRng};
 
 use super::*;
@@ -69,8 +71,8 @@ fn fee_fuse_rejects_maximum_above_max_money() {
         },
         Positive::ZERO,
         (
-            ActionSetPoly::from_iter([]),
-            TachygramSetPoly::from_iter([]),
+            iter::empty().collect::<Result<ActionSetPoly, _>>().unwrap(),
+            TachygramSetPoly::default(),
         ),
     );
     let (forged, ()) = app
