@@ -17,7 +17,7 @@ use zcash_tachyon::{
     value, witness,
 };
 
-use super::fixtures::application;
+use super::fixtures::{application, trailer_prefix};
 use crate::fixtures::{
     aggregator::{aggregated, aggregator, imported, publication},
     mock_sighash, mock_txid,
@@ -302,7 +302,7 @@ fn overlapping_stamps_cannot_aggregate() {
         let mut all = Vec::new();
         let mut tachygrams = BTreeSet::new();
         for body in [left, right] {
-            all.extend(body.verify_covered(&[]).unwrap().0);
+            all.extend(body.verify_covered().unwrap().0);
             tachygrams.extend(
                 body.actions
                     .iter()
@@ -383,7 +383,7 @@ fn verify_proof_action_multiset_invariants() {
     let rng = &mut StdRng::seed_from_u64(0);
     let (_, stamped) = spend(app);
 
-    let (digests, _) = stamped.verify_covered(&[]).unwrap();
+    let (digests, _) = stamped.verify_covered().unwrap();
 
     assert!(
         stamped
@@ -421,16 +421,15 @@ fn rerandomized_stamps_still_verify() {
     let rng = &mut StdRng::seed_from_u64(0);
     let (_, signed) = alice(app);
     let sighash = mock_sighash(signed.commitment());
-    let fresh = bundle::Bundle {
-        stamp: signed.stamp.clone().rerandomize(rng, app).unwrap(),
-        ..signed.clone()
-    };
+    let fresh = signed
+        .clone()
+        .with_stamp(signed.stamp.clone().rerandomize(rng, app).unwrap());
     assert_ne!(
         fresh.stamp.proof.to_bytes().unwrap(),
         signed.stamp.proof.to_bytes().unwrap()
     );
     assert_eq!(
-        fresh.verify(rng, app, &sighash, &[]).unwrap(),
+        fresh.verify(rng, app, &sighash).unwrap(),
         signed.stamp.tachygram_set
     );
 }
@@ -438,19 +437,18 @@ fn rerandomized_stamps_still_verify() {
 #[test]
 fn full_wallet_stamp_has_a_fixed_trailer() {
     let app = &application();
-    let (_, alice) = alice(app);
-    let stamp = alice.stamp;
+    let (_, body) = alice(app);
     let mut bytes = Vec::new();
-    stamp.write(&mut bytes).unwrap();
-    let frame = stamp.proof.to_bytes().unwrap();
+    body.stamp.write(&mut bytes).unwrap();
+    let frame = body.stamp.proof.to_bytes().unwrap();
     assert_eq!(
         frame.len(),
         <stamp::Uncompressed as stamp::Proof>::encoded_len()
     );
-    // The anchor, the tachygram set commitment and an empty adjunct list
-    // precede the proof frame, which has no length prefix.
-    assert_eq!(bytes.len(), 32 + 32 + 1 + frame.len());
-    assert!(bytes.ends_with(&frame));
+    assert_eq!(
+        bytes,
+        [trailer_prefix(&body.stamp).as_slice(), &frame].concat()
+    );
     bytes.pop();
     assert_eq!(
         Stamp::<stamp::Uncompressed>::read(bytes.as_slice())
@@ -465,13 +463,12 @@ fn output_stamp_round_trips_and_binds_its_tachygram_set() {
     let app = &application();
     let rng = &mut StdRng::seed_from_u64(0);
     let (_, alice) = alice(app);
-    let (digests, _) = alice.verify_covered(&[]).unwrap();
+    let (digests, _) = alice.verify_covered().unwrap();
     let stamp = alice.stamp;
 
     let mut buf: Vec<u8> = Vec::new();
     stamp.write(&mut buf).unwrap();
     let decoded = Stamp::<stamp::Uncompressed>::read(&*buf).unwrap();
-    assert_eq!(decoded.adjuncts, stamp.adjuncts);
     assert_eq!(decoded.anchor, stamp.anchor);
     assert_eq!(decoded.tachygram_set, stamp.tachygram_set);
     assert!(
@@ -493,14 +490,13 @@ fn lift_moves_the_anchor_and_keeps_the_proof_valid() {
     let rng = &mut StdRng::seed_from_u64(0);
     let pool = PoolSim::shared();
     let (_, alice) = alice(app);
-    let (digests, _) = alice.verify_covered(&[]).unwrap();
+    let (digests, _) = alice.verify_covered().unwrap();
     let stamp = alice.stamp.clone();
     let lifted_to = BlockHeight(2);
 
     let span = pool.anchor_span(app, BlockHeight(1)..=lifted_to);
     let lifted = lifted(app, &alice, pool, BlockHeight(1)..=lifted_to).stamp;
     assert_eq!(lifted.anchor, pool.block(lifted_to).anchor());
-    assert_eq!(lifted.adjuncts, stamp.adjuncts);
     assert_eq!(lifted.tachygram_set, stamp.tachygram_set);
     assert!(
         lifted
@@ -513,7 +509,6 @@ fn lift_moves_the_anchor_and_keeps_the_proof_valid() {
     let decoded = Stamp::<stamp::Uncompressed>::read(&*bytes).unwrap();
     let lifted_decoded = decoded.lift(rng, app, vec![span]).unwrap();
     assert_eq!(lifted_decoded.anchor, pool.block(lifted_to).anchor());
-    assert_eq!(lifted_decoded.adjuncts, stamp.adjuncts);
     assert!(lifted_decoded.verify_proof(rng, app, digests).unwrap());
 }
 
@@ -526,11 +521,11 @@ fn merge_after_lift() {
     let (_, bundle_a) = alice(wallet);
     let (_, bundle_b) = later_output(wallet);
     let digests: Vec<ActionDigest> = bundle_a
-        .verify_covered(&[])
+        .verify_covered()
         .unwrap()
         .0
         .into_iter()
-        .chain(bundle_b.verify_covered(&[]).unwrap().0)
+        .chain(bundle_b.verify_covered().unwrap().0)
         .collect();
 
     let unlifted = imported(app, &bundle_a)
@@ -559,7 +554,7 @@ fn mismatched_merge_descriptors_fail_verification() {
     let (_, bundle_b) = bob(wallet);
     let foreign = random_action(rng).0;
     let honest = aggregated(app, &bundle_a, &bundle_b);
-    let (digests, _) = bundle_a.verify_covered(&[]).unwrap();
+    let (digests, _) = bundle_a.verify_covered().unwrap();
     let mismatched_digests = digests.iter().copied().chain([
         foreign.digest(bundle_b.actions[0].tachygrams),
         bundle_b.fee.digest(bundle_b.fee_auth),
@@ -572,7 +567,7 @@ fn mismatched_merge_descriptors_fail_verification() {
                 app,
                 digests
                     .into_iter()
-                    .chain(bundle_b.verify_covered(&[]).unwrap().0)
+                    .chain(bundle_b.verify_covered().unwrap().0)
             )
             .unwrap()
     );

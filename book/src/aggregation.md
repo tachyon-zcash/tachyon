@@ -18,11 +18,13 @@ So Tachyon bundles have two main states: **stamped** or **stripped**.
 
 These two states do not correspond perfectly with 'aggregate' and 'not aggregate', so we establish some nomenclature:
 
-| Term | State | Provenance | Validation |
-| ---- | ----- | ---------- | ---------- |
-| **autonome** | stamped | wallet | Complete proof with all inputs |
-| **aggregate** | stamped | aggregator | Merged proof needs input from other transactions |
-| **adjunct** | stripped | miner | Input to merged proof from another transaction |
+| Term | State | Covered bodies |
+| ---- | ----- | -------------- |
+| **autonome** | stamped | Its own bundle only; no adjunct list |
+| **aggregate** | stamped | Its own bundle and any listed adjuncts |
+| **adjunct** | stripped | Covered by another transaction's stamp |
+
+The state byte identifies the publication: `0x01` is a wallet autonome; `0x03` is an aggregate. Only an aggregate has an adjunct list. Its list can be empty, for example when an aggregator lifts a single transaction.
 
 Aggregates may be further named:
 
@@ -40,9 +42,11 @@ It retains its fee descriptor and binding signature, and the aggregate that cove
 
 ### Merge to produce Aggregate
 
-Bundles in the mempool and in blocks carry compressed proofs. The state byte identifies the proof profile: `0x01` for a wallet and `0x03` for an aggregator. A wallet publication may list adjuncts. An aggregator publication counts as an aggregate even if its list is empty.
+Bundles in the mempool and in blocks carry compressed proofs.
 
-A wallet proves a full stamp proof, then rerandomizes and compresses it for publication. To aggregate a publication, an aggregator decompresses it into a full proof under the aggregator profile. Decompression takes both set polynomials, which the aggregator builds from the action digests and tachygrams of the covered bundles. It verifies the wallet proof and rejects polynomials that do not match the proof's commitments, so the aggregator does not verify that proof separately. It checks nothing else: an aggregator that needs the bundle signatures or the stamp's coverage checks them before decompressing. The full proof carries both polynomials, so merging and unmerging need only the other stamp and its host txid: the txid of its host transaction, the one transaction it covers but does not list as an adjunct. Wallet and aggregator stamps merge, unmerge, rerandomize and compress through the same operations. After the last merge or unmerge, the aggregator compresses the proof. Ragu's rerandomization hides its input only under the standard profile, so it does not hide which proofs an aggregator proof consumed. A compressed aggregator stamp can be verified but not decompressed, so an aggregator that keeps working keeps the full proof.
+A wallet proves a full stamp, then rerandomizes and compresses it for publication. The aggregator checks the wallet bundle's signatures and coverage and builds both set polynomials from its action digests and tachygrams. Decompression verifies the wallet proof and rejects polynomials that do not match its commitments. The resulting uncompressed aggregator stamp has the wallet's anchor and tachygram set and an empty adjunct list.
+
+The full proof carries both polynomials, so merging and unmerging need only the other stamp and its host transaction ID. After the last merge or unmerge, the aggregator compresses the proof, then replaces the host bundle's stamp for publication under `0x03`. Ragu's rerandomization hides its input only under the standard profile, so it does not hide which proofs an aggregator proof consumed. A compressed aggregator stamp can be verified but not decompressed, so an aggregator that keeps working keeps the full proof.
 
 Merging multiplies the two stamps' set polynomials, so the merged stamp covers both multisets, and a root both cover appears twice. Unmerging divides by the divisor's set polynomials. Neither checks its operands: proofs at different anchors, or a divisor that covers a root the dividend does not, yield a proof that fails verification, and the caller ensures the merged multisets fit one set polynomial. The aggregator merges only proofs that share no tachygram: proofs that share one prove an aggregate that bundle validation rejects. A wrong host txid gives an adjunct list that consensus rejects.
 
@@ -200,7 +204,7 @@ An aggregate's stamp proves its own actions together with every covered adjunct'
 A verifier reconstructs the header from the covered bundles.
 The stamp's `vAdjunctsTachyon` lists the `txid` of every other transaction whose bundle it covers (see [Bundles → Wire Format](./bundle.md#stamp-trailer)), so a node gathers the covered bundles by lookup.
 In the mempool those transactions are still stamped, and in a block they are stripped.
-The carrying bundle is never in its own list, and an autonome's list is empty.
+The aggregate never lists its own carrying bundle. An autonome has no list.
 
 The list is authorization data.
 It contributes to `auth_digest` through the stamp digest, and neither the stamp proof nor a signature binds it.

@@ -127,7 +127,7 @@ fn unmerge_by_a_lifted_divisor() {
         .unwrap();
     assert!(
         !unaligned
-            .verify_proof(rng, app, later.verify_covered(&[]).unwrap().0)
+            .verify_proof(rng, app, later.verify_covered().unwrap().0)
             .unwrap()
     );
 
@@ -197,7 +197,7 @@ fn unmerge_splitting_a_bundle() {
         .iter()
         .position(|action| action.descriptor == kept_descriptor)
         .unwrap();
-    let kept_digest = whole.verify_covered(&[]).unwrap().0[kept_index];
+    let kept_digest = whole.verify_covered().unwrap().0[kept_index];
 
     // Alice's bundle holds the removed action and the same fee leaf.
     let quotient = imported(app, &whole)
@@ -253,9 +253,9 @@ fn unmerge_rejects_a_reproven_note_as_divisor() {
         value::Positive::ZERO,
     );
     let dividend = aggregated(app, &original, &other);
-    let (original_digests, _) = original.verify_covered(&[]).unwrap();
+    let (original_digests, _) = original.verify_covered().unwrap();
     let (_, original_action_digests) = original_digests.split_last().unwrap();
-    let (other_digests, _) = other.verify_covered(&[]).unwrap();
+    let (other_digests, _) = other.verify_covered().unwrap();
     let quotient = dividend
         .unmerge(rng, app, imported(app, &reproven), mock_txid(&reproven))
         .unwrap();
@@ -288,8 +288,8 @@ fn unmerge_binds_its_sets() {
         .iter()
         .flat_map(|action| <[Tachygram; 2]>::from(action.tachygrams))
         .chain([bob.fee_auth]);
-    let alice_digests = alice.verify_covered(&[]).unwrap().0;
-    let bob_digests = bob.verify_covered(&[]).unwrap().0;
+    let alice_digests = alice.verify_covered().unwrap().0;
+    let bob_digests = bob.verify_covered().unwrap().0;
     let alice_actions = alice_digests.iter().copied().collect::<ActionSetPoly>();
     let bob_actions = bob_digests.iter().copied().collect::<ActionSetPoly>();
     let alice_tachygrams = alice_members.clone().collect::<TachygramSetPoly>();

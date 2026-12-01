@@ -60,10 +60,6 @@ pub(crate) fn other_sk() -> private::SpendingKey {
 pub(crate) fn stamp_key(bundle: &Bundle<Stamp<stamp::Uncompressed>>) -> Vec<u8> {
     let stamp = &bundle.stamp;
     let mut key = Fp::from(stamp.anchor).to_bytes().to_vec();
-    key.extend_from_slice(&u32::try_from(stamp.adjuncts.len()).unwrap().to_le_bytes());
-    for txid in &stamp.adjuncts {
-        key.extend_from_slice(txid);
-    }
     stamp.tachygram_set.write(&mut key).unwrap();
     // The action digest binds each action's pair; the union does not.
     // Keep the collection passed to merge/lift in the key.

@@ -19,6 +19,14 @@ pub mod pool;
 pub mod qr;
 pub mod wallet;
 
+/// The fields before the adjunct list or frame in a stamp trailer.
+pub(crate) fn trailer_prefix<P: stamp::Proof, A>(stamp: &stamp::Stamp<P, A>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    stamp.anchor.write(&mut bytes).unwrap();
+    stamp.tachygram_set.write(&mut bytes).unwrap();
+    bytes
+}
+
 static APPLICATIONS: ApplicationPool<App<'static>> = ApplicationPool::new(2);
 
 /// Applications of one profile, built on demand up to a fixed limit.

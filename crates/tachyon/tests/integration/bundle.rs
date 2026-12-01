@@ -27,11 +27,11 @@ use zcash_tachyon::{
     fee,
     keys::private,
     pasta::{Ep, EqAffine, Fp},
-    stamp::{self, Stamp},
+    stamp::{self, Stamp, StampState},
     value, *,
 };
 
-use super::fixtures::application;
+use super::fixtures::{application, trailer_prefix};
 use crate::fixtures::{
     aggregator::{aggregated, aggregator, import_span, imported, publication, verify_on},
     mock_sighash, mock_txid,
@@ -167,7 +167,7 @@ fn assemble_joins_by_descriptor() {
             .eq(pairs)
     );
     joined
-        .verify(rng, app, &mock_sighash(joined.commitment()), &[])
+        .verify(rng, app, &mock_sighash(joined.commitment()))
         .unwrap();
 }
 
@@ -364,7 +364,7 @@ fn duplicated_spend_cannot_inflate() {
     );
 
     assert_matches!(
-        bundle.verify(rng, app, &mock_sighash(bundle.commitment()), &[]),
+        bundle.verify(rng, app, &mock_sighash(bundle.commitment())),
         Err(VerificationError::Coverage(
             VerifyCoverageError::DuplicateActions
         ))
@@ -444,7 +444,7 @@ fn autonome_verify_rejects_flipped_signatures() {
     let rng = &mut StdRng::seed_from_u64(0);
     let (_, bundle) = spend(app);
     let sighash = mock_sighash(bundle.commitment());
-    bundle.verify(rng, app, &sighash, &[]).unwrap();
+    bundle.verify(rng, app, &sighash).unwrap();
 
     let mut binding_bytes = Vec::new();
     bundle.binding_sig.write(&mut binding_bytes).unwrap();
@@ -452,7 +452,7 @@ fn autonome_verify_rejects_flipped_signatures() {
     let mut bad_binding = bundle.clone();
     bad_binding.binding_sig = Signature::read(&mut binding_bytes.as_slice()).unwrap();
     assert_matches!(
-        bad_binding.verify(rng, app, &sighash, &[]),
+        bad_binding.verify(rng, app, &sighash),
         Err(VerificationError::Signatures(SignatureError::Binding(_)))
     );
 
@@ -466,7 +466,7 @@ fn autonome_verify_rejects_flipped_signatures() {
     let mut bad_action = bundle;
     bad_action.actions[0].signature = bad_sig;
     assert_matches!(
-        bad_action.verify(rng, app, &sighash, &[]),
+        bad_action.verify(rng, app, &sighash),
         Err(VerificationError::Signatures(SignatureError::Action(sig))) if sig == bad_sig
     );
 }
@@ -479,7 +479,7 @@ fn autonome_verify_rejects_exchanged_tachygrams() {
     let (first, rest) = bundle.actions.split_at_mut(1);
     mem::swap(&mut first[0].tachygrams.1, &mut rest[0].tachygrams.1);
     assert_matches!(
-        bundle.verify(rng, app, &mock_sighash(bundle.commitment()), &[]),
+        bundle.verify(rng, app, &mock_sighash(bundle.commitment())),
         Err(VerificationError::Disproved)
     );
 }
@@ -502,7 +502,7 @@ fn stamped_bundle_round_trips() {
     assert_eq!(decoded.fee_auth, stamped.fee_auth);
     assert_eq!(decoded.stamp.anchor, stamped.stamp.anchor);
     decoded
-        .verify(rng, app, &mock_sighash(decoded.commitment()), &[])
+        .verify(rng, app, &mock_sighash(decoded.commitment()))
         .unwrap();
     let stamp = stamped
         .stamp
@@ -518,21 +518,21 @@ fn stamped_bundle_round_trips() {
     let erased = TachyonBundle::from(compressed);
     erased.write(&mut erased_buf).unwrap();
     assert_eq!(erased_buf, bytes);
-    let mut block = Bundle::<Stamp<stamp::Compressed>>::read(&*bytes).unwrap();
+    let mut block = Bundle::<Autonome>::read(&*bytes).unwrap();
     assert_eq!(block.actions, decoded.actions);
     assert_eq!(block.fee.v_fee, decoded.fee.v_fee);
     assert_eq!(block.fee_auth, decoded.fee_auth);
     assert_eq!(TachyonBundle::read(&*bytes).unwrap(), erased);
     Bundle::<()>::try_from(erased).unwrap_err();
     let sighash = mock_sighash(block.commitment());
-    block.verify(rng, app, &sighash, &[]).unwrap();
+    block.verify(rng, app, &sighash).unwrap();
     let (mut stripped_block, mut stripped_decoded) = (Vec::new(), Vec::new());
     block.clone().strip().write(&mut stripped_block).unwrap();
     decoded.strip().write(&mut stripped_decoded).unwrap();
     assert_eq!(stripped_block, stripped_decoded);
     block.stamp.anchor = Anchor::random(rng);
     assert_matches!(
-        block.verify(rng, app, &sighash, &[]),
+        block.verify(rng, app, &sighash),
         Err(VerificationError::Disproved)
     );
 }
@@ -553,9 +553,9 @@ fn compressed_transactions_bind_the_covered_body() {
         let sighash = mock_sighash(signed.commitment());
         let mut bytes = Vec::new();
         compressed(app, signed).write(&mut bytes).unwrap();
-        let mut decoded = Bundle::<Stamp<stamp::Compressed>>::read(bytes.as_slice()).unwrap();
-        let (digests, tachygrams) = decoded.verify_covered(&[]).unwrap();
-        assert_eq!(decoded.verify(rng, app, &sighash, &[]).unwrap(), tachygrams);
+        let mut decoded = Bundle::<Autonome>::read(bytes.as_slice()).unwrap();
+        let (digests, tachygrams) = decoded.verify_covered().unwrap();
+        assert_eq!(decoded.verify(rng, app, &sighash).unwrap(), tachygrams);
 
         for index in 0..digests.len() {
             let mut substituted = digests.clone();
@@ -924,6 +924,12 @@ fn bundle_state_mismatches_are_rejected() {
             "unexpected tachyonBundleState"
         );
     }
+    for tag in [0, 2, 3] {
+        assert_eq!(
+            wrong_state(Bundle::<Autonome>::read(&[tag][..]).map(drop)),
+            "unexpected tachyonBundleState"
+        );
+    }
     for tag in [0, 1, 2] {
         assert_eq!(
             wrong_state(Bundle::<Aggregate>::read(&[tag][..],).map(drop)),
@@ -933,7 +939,7 @@ fn bundle_state_mismatches_are_rejected() {
 
     assert!(TachyonBundle::read(&[0x00][..]).unwrap().is_no_bundle());
 
-    let (_, stamped) = spend(app);
+    let stamped = compressed(app, &spend(app).1);
     let adjunct = stamped.clone().strip();
     let mut stamped_buf = Vec::new();
     stamped.write(&mut stamped_buf).unwrap();
@@ -944,12 +950,12 @@ fn bundle_state_mismatches_are_rejected() {
         "unexpected tachyonBundleState"
     );
     assert_eq!(
-        Bundle::<Stamp<stamp::Uncompressed>>::read(&*adjunct_buf)
+        Bundle::<Autonome>::read(&*adjunct_buf)
             .unwrap_err()
             .to_string(),
         "unexpected tachyonBundleState"
     );
-    Bundle::<Stamp<stamp::Compressed>>::try_from(TachyonBundle::from(adjunct)).unwrap_err();
+    Bundle::<Autonome>::try_from(TachyonBundle::from(adjunct)).unwrap_err();
 }
 
 fn round_trip_block(bundle: &TachyonBundle, tag: bundle::StateByte) -> TachyonBundle {
@@ -966,11 +972,242 @@ fn round_trip_block(bundle: &TachyonBundle, tag: bundle::StateByte) -> TachyonBu
     decoded
 }
 
+/// Round-trip `host` through the block and mempool readers and check the
+/// digests the wire format determines. Returns the block reader's copy.
+fn check_published_block<S>(
+    host: &Bundle<S>,
+    other: bundle::StateByte,
+    frame: &[u8],
+    expected: [u8; 32],
+) -> Bundle<S>
+where
+    S: StampState + Clone,
+    TachyonBundle: From<Bundle<S>>,
+    Bundle<S>: TryFrom<TachyonBundle, Error = derive_more::TryIntoError<TachyonBundle>>,
+{
+    let tag = S::state_byte();
+    let block = TachyonBundle::from(host.clone());
+    let decoded = Bundle::<S>::try_from(round_trip_block(&block, tag)).unwrap();
+    let mut bytes = Vec::new();
+    block.write(&mut bytes).unwrap();
+    bytes.push(0x7b);
+    let mut reader = bytes.as_slice();
+    let submission = Bundle::<S>::read(&mut reader).unwrap();
+    assert_eq!(reader, [0x7b]);
+    for bundle in [&submission, &decoded] {
+        assert_eq!(bundle.commitment(), host.commitment());
+        assert_eq!(bundle.actions, host.actions);
+        assert_eq!(bundle.binding_sig, host.binding_sig);
+        assert_eq!(bundle.auth_digest(), host.auth_digest());
+    }
+    bytes.pop();
+    assert!(bytes.ends_with(frame));
+    assert_eq!(expected, decoded.stamp.stamp_digest());
+    // Hash the same signed body and stamp, substituting only the outer state byte.
+    let records: Vec<[u8; 128]> = host
+        .actions
+        .iter()
+        .map(|action| {
+            let mut record = [0; 128];
+            let mut writer = record.as_mut_slice();
+            action.signature.write(&mut writer).unwrap();
+            action.tachygrams.0.write(&mut writer).unwrap();
+            action.tachygrams.1.write(&mut writer).unwrap();
+            record
+        })
+        .collect();
+    let mut binding = [0; 64];
+    host.binding_sig.write(binding.as_mut_slice()).unwrap();
+    let auth = |state: bundle::StateByte| {
+        blake2b::bundle_auth_digest(
+            state.into(),
+            &records,
+            host.fee.v_fee.into(),
+            &Fp::from(host.fee_auth).to_bytes(),
+            &binding,
+            &expected,
+        )
+    };
+    assert_eq!(auth(tag), decoded.auth_digest());
+    assert_ne!(auth(other), decoded.auth_digest());
+
+    let mut trailer = Vec::new();
+    decoded.stamp.write(&mut trailer).unwrap();
+    let mut trailer_reader = trailer.as_slice();
+    let read = <S as StampState>::read(&mut trailer_reader).unwrap();
+    assert_eq!(read.stamp_digest(), expected);
+    assert_eq!(trailer_reader, []);
+    decoded
+}
+
+#[test]
+fn published_bundles_verify_after_block_and_mempool_round_trip() {
+    use bundle::StateByte;
+
+    let wallet = &application();
+    let rng = &mut StdRng::seed_from_u64(58);
+    let app = aggregator();
+    let (_, left_body) = alice(wallet);
+    let (_, right_body) = zero_action(wallet, left_body.stamp.anchor);
+    let sighash = mock_sighash(left_body.commitment());
+    let right_id = mock_txid(&right_body);
+    let stripped = compressed(wallet, &right_body).strip();
+    let (left, right) = (
+        compressed(wallet, &left_body),
+        compressed(wallet, &right_body),
+    );
+    for published in [&left, &right] {
+        let frame = published.stamp.proof.to_bytes().unwrap();
+        let mut trailer = Vec::new();
+        published.stamp.write(&mut trailer).unwrap();
+        assert_eq!(
+            trailer,
+            [trailer_prefix(&published.stamp).as_slice(), &frame].concat()
+        );
+        trailer.pop();
+        assert_eq!(
+            Autonome::read(&mut trailer.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let digest = blake2b::stamp_proof_digest(
+            Fp::from(published.stamp.anchor).to_bytes(),
+            published.stamp.tachygram_set.as_ref().to_bytes(),
+            &frame,
+        );
+        let expected = blake2b::stamp_digest([], &digest);
+        let read = check_published_block(published, StateByte::Aggregated, &frame, expected);
+        assert!(TachyonBundle::from(read.clone()).is_autonome());
+        assert_eq!(
+            read.verify(rng, wallet, &mock_sighash(published.commitment()))
+                .unwrap(),
+            published.stamp.tachygram_set
+        );
+    }
+
+    let left_work = imported(&app, &left_body);
+    let right_work = imported(&app, &right_body);
+    let aggregate = left_work
+        .merge(rng, &app, right_work.clone(), right_id)
+        .unwrap();
+    let singleton = aggregate
+        .clone()
+        .unmerge(rng, &app, right_work, right_id)
+        .unwrap();
+    for (work, adjuncts) in [(aggregate, vec![&stripped]), (singleton, vec![])] {
+        let body = left.clone().with_stamp(
+            work.rerandomize(rng, &app)
+                .unwrap()
+                .compress(rng, &app)
+                .unwrap(),
+        );
+        let frame = body.stamp.proof.to_bytes().unwrap();
+        let mut trailer = Vec::new();
+        body.stamp.write(&mut trailer).unwrap();
+        let mut expected_tail = Vec::new();
+        CompactSize::try_from(body.stamp.adjuncts.len())
+            .unwrap()
+            .write(&mut expected_tail)
+            .unwrap();
+        for txid in &body.stamp.adjuncts {
+            expected_tail.extend_from_slice(txid);
+        }
+        expected_tail.extend_from_slice(&frame);
+        assert_eq!(
+            trailer,
+            [trailer_prefix(&body.stamp).as_slice(), &expected_tail].concat()
+        );
+        trailer.pop();
+        assert_eq!(
+            Aggregate::read(&mut trailer.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let digest = blake2b::stamp_proof_digest(
+            Fp::from(body.stamp.anchor).to_bytes(),
+            body.stamp.tachygram_set.as_ref().to_bytes(),
+            &frame,
+        );
+        let expected = blake2b::stamp_digest(&body.stamp.adjuncts, &digest);
+        let read = check_published_block(&body, StateByte::Stamped, &frame, expected);
+        assert!(TachyonBundle::from(read.clone()).is_aggregate());
+        assert_eq!(
+            read.stamp.adjuncts.contains(&right_id),
+            !adjuncts.is_empty()
+        );
+        assert_eq!(
+            read.verify(rng, &app, &sighash, &adjuncts).unwrap(),
+            body.stamp.tachygram_set
+        );
+        let err = Bundle::<Autonome>::try_from(TachyonBundle::from(read)).unwrap_err();
+        assert_eq!(err.input, TachyonBundle::from(body));
+    }
+}
+
+#[test]
+fn readers_reject_wallet_adjunct_counts_and_cross_profile_frames() {
+    let wallet = &application();
+    let app = &aggregator();
+    let rng = &mut StdRng::seed_from_u64(59);
+    let (_, host) = alice(wallet);
+    let (_, adjunct) = zero_action(wallet, host.stamp.anchor);
+    let autonome = compressed(wallet, &host);
+    let aggregate = autonome.clone().with_stamp(
+        aggregated(app, &host, &adjunct)
+            .rerandomize(rng, app)
+            .unwrap()
+            .compress(rng, app)
+            .unwrap(),
+    );
+    let wallet_frame = autonome.stamp.proof.to_bytes().unwrap();
+    let aggregate_frame = aggregate.stamp.proof.to_bytes().unwrap();
+    let mut wallet_bytes = Vec::new();
+    let mut aggregate_bytes = Vec::new();
+    autonome.write(&mut wallet_bytes).unwrap();
+    aggregate.write(&mut aggregate_bytes).unwrap();
+    let wallet_prefix = wallet_bytes.strip_suffix(wallet_frame.as_slice()).unwrap();
+    let aggregate_prefix = aggregate_bytes
+        .strip_suffix(aggregate_frame.as_slice())
+        .unwrap();
+
+    // The legacy wallet trailer had an adjunct count before the proof.
+    let mut previous = wallet_prefix.to_vec();
+    CompactSize::try_from(0usize)
+        .unwrap()
+        .write(&mut previous)
+        .unwrap();
+    previous.extend_from_slice(&wallet_frame);
+    let wrong_wallet = [wallet_prefix, &aggregate_frame].concat();
+    for wire in [&previous, &wrong_wallet] {
+        assert_eq!(
+            Bundle::<Autonome>::read(wire.as_slice())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            TachyonBundle::read(wire.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    let wrong_aggregate = [aggregate_prefix, &wallet_frame].concat();
+    assert_eq!(
+        Bundle::<Aggregate>::read(wrong_aggregate.as_slice())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        TachyonBundle::read(wrong_aggregate.as_slice())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+}
+
 #[test]
 fn auth_digest_invariants() {
     let app = &application();
     let rng = &mut StdRng::seed_from_u64(0);
-    let (_, stamped) = spend(app);
+    let stamped = compressed(app, &spend(app).1);
     let (commitment, auth_digest) = (stamped.commitment(), stamped.auth_digest());
     let stripped = stamped.clone().strip();
     // Replacing the stamp changes the proof and state byte. The two aggregates
@@ -1020,7 +1257,7 @@ fn auth_digest_invariants() {
     tachygram_set.stamp.tachygram_set =
         TachygramSetPoly::from_iter([Tachygram::random(rng)]).commit();
     let mut proof = stamped.clone();
-    proof.stamp.proof = alice(app).1.stamp.proof;
+    proof.stamp.proof = compressed(app, &alice(app).1).stamp.proof;
     let mut fee_change = stamped;
     fee_change.fee_auth = Tachygram::random(rng);
     for edited in [fee, pair, flipped, anchor, tachygram_set, proof, fee_change] {
@@ -1043,7 +1280,7 @@ fn a_pair_verifies_in_either_order_but_not_repeated() {
     bundle.write(&mut bytes).unwrap();
     let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap();
     assert_eq!(decoded.actions, bundle.actions);
-    let verified = decoded.verify(rng, app, &mock_sighash(decoded.commitment()), &[]);
+    let verified = decoded.verify(rng, app, &mock_sighash(decoded.commitment()));
     assert_eq!(verified.unwrap(), decoded.stamp.tachygram_set);
 
     bundle.actions[0].tachygrams = (first, first);
@@ -1053,7 +1290,7 @@ fn a_pair_verifies_in_either_order_but_not_repeated() {
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(err.to_string(), "tachygrams are not unique");
     assert_matches!(
-        bundle.verify_covered(&[]),
+        bundle.verify_covered(),
         Err(VerifyCoverageError::DuplicateTachygrams)
     );
 }
@@ -1080,106 +1317,6 @@ fn read_bounds_the_action_count() {
                 assert_eq!(err.to_string(), "too many actions");
             }
         }
-    }
-}
-
-#[test]
-fn legacy_wallet_adjunct_list_round_trips_and_rejects_noncanonical_lists() {
-    let app = &application();
-    let (_, alice) = alice(app);
-    let mut empty = Vec::new();
-    alice.write(&mut empty).unwrap();
-    let (low, high) = ([0x11u8; 32], [0x22u8; 32]);
-    let mut bundle = alice.clone();
-    bundle.stamp.adjuncts.extend([low, high]);
-    let mut buf = Vec::new();
-    bundle.write(&mut buf).unwrap();
-    let decoded = Bundle::<Stamp<stamp::Uncompressed>>::read(&*buf).unwrap();
-    assert_eq!(decoded.stamp.adjuncts, bundle.stamp.adjuncts);
-    assert_eq!(decoded.auth_digest(), bundle.auth_digest());
-    assert!(decoded.is_aggregate());
-
-    let proof_len = alice.stamp.proof.to_bytes().unwrap().len();
-    let list_end = buf.len() - proof_len;
-    let list = list_end - 64..list_end;
-    assert_eq!(&buf[list.clone()], [low, high].concat());
-    for edited_list in [[high, low].concat(), [low, low].concat()] {
-        let mut edited = buf.clone();
-        edited[list.clone()].copy_from_slice(&edited_list);
-        for err in [
-            Bundle::<Stamp<stamp::Uncompressed>>::read(&*edited).unwrap_err(),
-            TachyonBundle::read(&*edited).unwrap_err(),
-        ] {
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-            assert_eq!(err.to_string(), "adjunct txids are not strictly ascending");
-        }
-    }
-
-    let count_at = empty.len() - proof_len - 1;
-    assert_eq!(empty[count_at], 0);
-    let most = WalletRank::num_coeffs() - 2 - 2 * alice.actions.len();
-    for n_adjuncts in [most, most + 1] {
-        let mut bytes = empty[..count_at].to_vec();
-        CompactSize::try_from(n_adjuncts)
-            .unwrap()
-            .write(&mut bytes)
-            .unwrap();
-        for err in [
-            Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
-            TachyonBundle::read(&*bytes).unwrap_err(),
-        ] {
-            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
-        }
-    }
-
-    // The combined cap is checked only after a complete, valid trailer.
-    let mut oversized = alice.clone();
-    oversized.stamp.adjuncts = (0..=most)
-        .map(|i| {
-            let mut txid = [0u8; 32];
-            txid[..8].copy_from_slice(&u64::try_from(i).unwrap().to_le_bytes());
-            txid
-        })
-        .collect();
-    let mut complete = Vec::new();
-    oversized.write(&mut complete).unwrap();
-    let overcap_error = Bundle::<Stamp<stamp::Uncompressed>>::read(&*complete).unwrap_err();
-    assert_eq!(overcap_error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(overcap_error.to_string(), "too many adjuncts");
-    let rng = &mut StdRng::seed_from_u64(0);
-    let stamp = oversized
-        .stamp
-        .clone()
-        .rerandomize(rng, app)
-        .unwrap()
-        .compress(rng, app)
-        .unwrap();
-    let compressed = oversized.with_stamp(stamp);
-    complete.clear();
-    compressed.write(&mut complete).unwrap();
-    let compressed_error = TachyonBundle::read(&*complete).unwrap_err();
-    assert_eq!(compressed_error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(compressed_error.to_string(), "too many adjuncts");
-
-    // The standalone cap is enforced immediately, before reading the list.
-    let mut trailer = Vec::new();
-    alice.stamp.write(&mut trailer).unwrap();
-    trailer.truncate(64);
-    CompactSize::try_from(WalletRank::num_coeffs() - 1)
-        .unwrap()
-        .write(&mut trailer)
-        .unwrap();
-    let count_error = Stamp::<stamp::Uncompressed>::read(&*trailer).unwrap_err();
-    assert_eq!(count_error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(count_error.to_string(), "too many adjuncts");
-    let mut bytes = empty[..count_at - 64].to_vec();
-    bytes.extend_from_slice(&trailer);
-    for standalone_error in [
-        Bundle::<Stamp<stamp::Uncompressed>>::read(&*bytes).unwrap_err(),
-        TachyonBundle::read(&*bytes).unwrap_err(),
-    ] {
-        assert_eq!(standalone_error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(standalone_error.to_string(), "too many adjuncts");
     }
 }
 
@@ -1258,6 +1395,26 @@ fn adjunct_list_round_trips_and_read_rejects_noncanonical_lists() {
     ] {
         assert_eq!(overcap_error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(overcap_error.to_string(), "too many adjuncts");
+    }
+
+    // The standalone cap is enforced immediately, before reading the list.
+    let mut trailer = trailer_prefix(&alice.stamp);
+    let trailer_start = count_at - trailer.len();
+    CompactSize::try_from(WalletRank::num_coeffs() - 1)
+        .unwrap()
+        .write(&mut trailer)
+        .unwrap();
+    let count_error = Aggregate::read(&mut trailer.as_slice()).unwrap_err();
+    assert_eq!(count_error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(count_error.to_string(), "too many adjuncts");
+    let mut bytes = empty[..trailer_start].to_vec();
+    bytes.extend_from_slice(&trailer);
+    for standalone_error in [
+        Bundle::<Aggregate>::read(&*bytes).unwrap_err(),
+        TachyonBundle::read(&*bytes).unwrap_err(),
+    ] {
+        assert_eq!(standalone_error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(standalone_error.to_string(), "too many adjuncts");
     }
 }
 
@@ -1411,7 +1568,7 @@ fn verify_covered_rejects_an_edited_tachygram() {
     let mut change = stamped.clone();
     change.fee_auth = Tachygram::random(rng);
     assert_matches!(
-        change.verify_covered(&[]),
+        change.verify_covered(),
         Err(VerifyCoverageError::WrongTachygramSet)
     );
 
@@ -1434,7 +1591,7 @@ fn verify_covered_rejects_an_edited_tachygram() {
         (stamped.stamp, pairs, stamped.fee_auth, stamped.fee.v_fee),
     );
     assert_matches!(
-        bundle.verify_covered(&[]),
+        bundle.verify_covered(),
         Err(VerifyCoverageError::WrongTachygramSet)
     );
 }
@@ -1514,7 +1671,7 @@ fn bundle_lift_preserves_coverage() {
     let pool = PoolSim::shared();
     let (_, bundle) = spend(app);
 
-    let covered = bundle.verify_covered(&[]).unwrap();
+    let covered = bundle.verify_covered().unwrap();
 
     let mut original_bytes = Vec::new();
     bundle.write(&mut original_bytes).unwrap();
@@ -1545,8 +1702,7 @@ fn bundle_lift_preserves_coverage() {
     assert_eq!(body_after, body_before);
 
     assert_eq!(lifted.stamp.anchor, pool.block(BlockHeight(2)).anchor());
-    assert!(lifted.is_autonome());
-    assert_eq!(lifted.verify_covered(&[]).unwrap(), covered);
+    assert_eq!(lifted.verify_covered().unwrap(), covered);
     assert!(lifted.verify_proof(rng, app, &covered.0).unwrap());
 }
 

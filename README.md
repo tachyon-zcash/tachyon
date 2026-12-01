@@ -36,17 +36,17 @@ classDiagram
     class Stamp {
         anchor: Anchor
         tachygram_set: TachygramSetCommit
-        proof: stamp::Proof
+        proof: P
         merge()
         unmerge()
         compress()
     }
     Bundle "1" *-- "0..*" Action : actions
     Bundle "1" *-- "0..1" Stamp : stamp
-    Stamp --> "0..*" Bundle : adjuncts
+    Aggregate --> "0..*" Bundle : adjuncts
 ```
 
-A stamp's adjuncts are the other bundles it covers, listed by transaction id.
+An `Autonome` covers only its own signed bundle. An `Aggregate` lists the other bundles it covers by transaction id; the list can be empty.
 `merge` combines two stamps into one, and `unmerge` divides one back out.
 `strip` removes the stamp from a bundle that another stamp covers.
 

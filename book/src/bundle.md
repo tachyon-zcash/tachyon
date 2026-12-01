@@ -179,7 +179,7 @@ The first byte `tachyonBundleState` selects the bundle state and, for a proof st
 | value | state | bundle contents |
 | --- | --- | --- |
 | `0b0000_0000` | non-tachyon | no bundle |
-| `0b0000_0001` | stamped (`Stamp`) | bundle with tachygrams, fee, fee change, anchor, tachygram set commitment, adjunct txids, proof |
+| `0b0000_0001` | autonome | bundle body and stamp trailer with a compressed wallet proof |
 | `0b0000_0010` | stripped (`()`) | bundle with tachygrams, fee and fee change |
 | `0b0000_0011` | aggregated | bundle body and stamp trailer with a compressed aggregator proof |
 
@@ -219,8 +219,8 @@ For `tachyonBundleState` values `0x01` and `0x03`, the bundle body is followed b
 | --- | --- | --- |
 | `anchorTachyon` | 32 bytes | pool state reference |
 | `cTachygrams` | 32 bytes | commitment to the tachygram union derived from covered bundles |
-| `nAdjunctsTachyon` | compactSize | number of other covered transactions, `0` for an autonome |
-| `vAdjunctsTachyon` | 32 * nAdjunctsTachyon | txids of the other covered transactions, strictly ascending |
+| `nAdjunctsTachyon` | compactSize | aggregate only: number of other covered transactions, possibly zero |
+| `vAdjunctsTachyon` | 32 * nAdjunctsTachyon | aggregate only: txids of the other covered transactions, strictly ascending |
 | `proofTachyon` | fixed by the proof state | the [Ragu stamp proof](./proof-tree.md#stamp-construction) |
 
 `cTachygrams` is carried rather than derived, so full validation recomputes it from every covered bundle's `vActionTachygramsTachyon` and `cmChangeTachyon` and rejects a mismatch. Parsing rejects the identity point. Anchor advancement then absorbs the carried point instead of rebuilding it, which is what lets a validator extend the chain without touching the tachygrams again.
@@ -235,9 +235,9 @@ Every listed transaction's bundle holds at least its fee change in the tachygram
 
 Neither the stamp proof nor a signature binds the list. It enters [$\mathsf{hStampTachyon}$](./transaction-identifiers.md) directly, followed by the proof digest. Merging lists the txid of the one transaction the absorbed stamp covers without listing, and unmerging removes the divisor's. See [Aggregation → Adjunct list](./aggregation.md#adjunct-list).
 
-`proofTachyon` has no length prefix: consensus specifies the proof state, compressed or full, at every point, so its encoding length is always known. Ragu's decoder validates the envelope of that frame.
+An autonome carries its proof directly after `cTachygrams`. An aggregate carries the adjunct count and list before its proof. Neither trailer carries a proof-length prefix. Consensus specifies the expected proof state wherever a proof is read, so the reader knows its encoded length. Ragu's decoder validates the proof frame.
 
-In the crate today, a stamped block item carries a compressed proof in `proofTachyon`. The crate uses the same trailer for an uncompressed proof when [lifting](./proof-tree.md#stamp-anchor), [merging or unmerging](./aggregation.md#merge-to-produce-aggregate) a stamp.
+A bundle with state `0x01` in a block or the mempool carries a compressed proof in `proofTachyon`. For private storage or handoff, the same trailer layout can carry a fixed-length uncompressed proof. This lets a party keep or pass on a stamp for [lifting](./proof-tree.md#stamp-anchor).
 
 [`hStampProofTachyon`](./transaction-identifiers.md) covers the stamp proof, the anchor and the tachygram set commitment. A verifier rebuilds the stamp proof's header from the last two. The stamp proof enters as its Ragu-encoded bytes, including the envelope. The definition is the same whichever stamp proof `proofTachyon` holds.
 

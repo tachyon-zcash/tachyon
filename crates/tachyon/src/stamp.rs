@@ -312,18 +312,17 @@ where
     app.verify_compressed(&proof.clone().carry::<Transaction>((bridge, anchor)))
 }
 
+/// The compressed wallet publication, covering only its carrying bundle.
+pub type Autonome = Stamp<Compressed>;
+
 /// An aggregator publication, listing the other transactions it covers.
 pub type Aggregate =
     Stamp<ragu::CompressedProof<Profiled<Pasta, Aggregator<HEADER_SIZE>>>, BTreeSet<[u8; 32]>>;
 
-impl<P: Proof> StampState for Stamp<P>
+impl<P: Proof<Cycle = Pasta>> StampState for Stamp<P>
 where
     Self: stamp_sealed::Sealed,
 {
-    fn n_adjuncts(&self) -> usize {
-        self.adjuncts.len()
-    }
-
     fn stamp_digest(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
@@ -332,7 +331,7 @@ where
         let proof = self.proof.to_bytes().expect("stamp proof is encodable");
 
         blake2b::stamp_digest(
-            &self.adjuncts,
+            [],
             &blake2b::stamp_proof_digest(
                 self.anchor.0.to_bytes(),
                 self.tachygram_set.as_ref().to_bytes(),
@@ -350,24 +349,90 @@ where
     }
 }
 
-impl<P: Proof> Stamp<P>
+impl<P: Proof<Cycle = Pasta>> Stamp<P> {
+    /// Read the wallet stamp trailer at the proof type's fixed frame length.
+    ///
+    /// # Errors
+    /// Returns an error for truncated or invalid fields or proof bytes.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+        let anchor = Anchor::read(&mut reader)?;
+        let tachygram_set = TachygramSetCommit::read(&mut reader)?;
+        let mut bytes = vec![0; P::encoded_len()];
+        reader.read_exact(&mut bytes)?;
+        let proof = P::from_bytes(&bytes)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        Ok(Self {
+            anchor,
+            tachygram_set,
+            adjuncts: (),
+            proof: Box::new(proof),
+        })
+    }
+
+    /// Write the wallet stamp trailer at the proof type's fixed frame length.
+    ///
+    /// # Errors
+    /// Returns an error if writing fails or the proof is not encodable at that
+    /// length.
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        self.anchor.write(&mut writer)?;
+        self.tachygram_set.write(&mut writer)?;
+        let proof = self
+            .proof
+            .to_bytes()
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        if proof.len() != P::encoded_len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected proof length",
+            ));
+        }
+        writer.write_all(&proof)
+    }
+}
+
+impl StampState for Aggregate {
+    fn n_adjuncts(&self) -> usize {
+        self.adjuncts.len()
+    }
+
+    fn stamp_digest(&self) -> [u8; 32] {
+        #[expect(
+            clippy::expect_used,
+            reason = "a proved or decoded stamp proof is encodable"
+        )]
+        let proof = self.proof.to_bytes().expect("stamp proof is encodable");
+        blake2b::stamp_digest(
+            &self.adjuncts,
+            &blake2b::stamp_proof_digest(
+                self.anchor.0.to_bytes(),
+                self.tachygram_set.as_ref().to_bytes(),
+                &proof,
+            ),
+        )
+    }
+
+    fn read<R: Read>(reader: &mut R) -> io::Result<Self> {
+        Self::read(reader)
+    }
+
+    fn write<W: Write>(&self, writer: &mut W) -> io::Result<()> {
+        self.write(writer)
+    }
+}
+
+impl<P: Proof> Stamp<P, BTreeSet<[u8; 32]>>
 where
     Self: stamp_sealed::Sealed,
 {
-    /// Read the stamp trailer from the consensus wire format.
-    /// The adjunct list has a compactSize prefix. The proof has no prefix:
-    /// consensus fixes the proof state, compressed or full, at every point, so
-    /// the reader's proof type gives the encoded length.
+    /// Read an aggregate trailer, including its strictly ascending adjunct
+    /// list.
     ///
     /// # Errors
-    ///
-    /// Returns an error if reading fails, any component is
-    /// not a canonical encoding, the adjunct txids are not strictly ascending,
-    /// or the adjunct count exceeds the standalone bound. The bundle reader
-    /// separately checks the combined action and adjunct bound.
+    /// Returns an error if the input is truncated, invalid, or lists too many
+    /// adjuncts.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let anchor = Anchor::read(&mut reader)?;
-
         let tachygram_set = TachygramSetCommit::read(&mut reader)?;
 
         let adjuncts = {
@@ -410,15 +475,11 @@ where
         })
     }
 
-    /// Write the stamp trailer to the consensus wire format. The adjunct list
-    /// has a compactSize prefix. The proof has no prefix, because consensus
-    /// fixes the proof state at every point, and is written at the proof
-    /// type's encoded length.
+    /// Write an aggregate trailer, including its adjunct count and txids.
     ///
     /// # Errors
-    ///
-    /// Returns an error if writing fails or the proof has no encoding at the
-    /// proof type's encoded length.
+    /// Returns an error if writing fails or the proof has no fixed-length
+    /// encoding.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.anchor.write(&mut writer)?;
         self.tachygram_set.write(&mut writer)?;
@@ -716,7 +777,7 @@ impl Plan {
             Stamp {
                 anchor,
                 tachygram_set,
-                adjuncts: BTreeSet::new(),
+                adjuncts: (),
                 proof: Box::new(proof),
             },
             descriptors,
@@ -779,15 +840,15 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 /// reader can link the stamp to a stamp they saw before it was merged or
 /// lifted.
 #[derive(Clone, Debug)]
-pub struct Stamp<P: Proof, A = BTreeSet<[u8; 32]>> {
+pub struct Stamp<P: Proof, A = ()> {
     /// The historic pool state for which this stamp is valid.
     pub anchor: Anchor,
 
     /// The commitment to the covered bundles' tachygrams.
     pub tachygram_set: TachygramSetCommit,
 
-    /// The txids of the other transactions whose bundles this stamp covers,
-    /// empty for an autonome. The bundle carrying this stamp is never listed.
+    /// The txids of the other transactions whose bundles an aggregate covers.
+    /// Wallet stamps have no list. An aggregate never lists its host.
     ///
     /// [`Self::merge`] and [`Self::unmerge`] write the list. Neither the stamp
     /// proof nor a signature binds it; it enters only `hStampTachyon`.
@@ -936,7 +997,7 @@ impl Stamp<Uncompressed> {
     }
 }
 
-impl<C, R: Rank> Stamp<ragu::Proof<C, R>>
+impl<C, R: Rank, A> Stamp<ragu::Proof<C, R>, A>
 where
     C: pasta::Cycle<HostCurve = EqAffine, NestedCurve = EpAffine> + IpaCycle,
     ragu::Proof<C, R>: Proof,
@@ -944,7 +1005,7 @@ where
 {
     /// The stamp's proof with its `Transaction` header: the bridge hash of
     /// [`Self::tachygram_set`] and [`Self::anchor`].
-    fn transaction(self) -> (ragu::Pcd<C, R, Transaction>, BTreeSet<[u8; 32]>) {
+    fn transaction(self) -> (ragu::Pcd<C, R, Transaction>, A) {
         let bridge = bridge_hash(self.tachygram_set.into()).into();
         (
             self.proof.carry::<Transaction>((bridge, self.anchor)),
@@ -954,7 +1015,7 @@ where
 
     /// The stamp a transaction proof makes, with its anchor and tachygram set
     /// read from the proof.
-    fn from_transaction(pcd: ragu::Pcd<C, R, Transaction>, adjuncts: BTreeSet<[u8; 32]>) -> Self {
+    fn from_transaction(pcd: ragu::Pcd<C, R, Transaction>, adjuncts: A) -> Self {
         let [_, tachygrams] = pcd.commitments();
         let (proof, (_, anchor)) = pcd.into_parts();
         Self {
@@ -993,7 +1054,14 @@ where
         }
         Ok(Self::from_transaction(pcd, adjuncts))
     }
+}
 
+impl<C, R: Rank> Stamp<ragu::Proof<C, R>, BTreeSet<[u8; 32]>>
+where
+    C: pasta::Cycle<HostCurve = EqAffine, NestedCurve = EpAffine> + IpaCycle,
+    ragu::Proof<C, R>: Proof,
+    ragu::CompressedProof<C>: Proof,
+{
     /// Merges `right` into this stamp, without rerandomizing it.
     ///
     /// The merged stamp covers both stamps' action digests and tachygrams, as
@@ -1110,7 +1178,14 @@ where
                 .collect(),
         ))
     }
+}
 
+impl<C, R: Rank, A> Stamp<ragu::Proof<C, R>, A>
+where
+    C: pasta::Cycle<HostCurve = EqAffine, NestedCurve = EpAffine> + IpaCycle,
+    ragu::Proof<C, R>: Proof,
+    ragu::CompressedProof<C>: Proof,
+{
     /// Rerandomizes the stamp's full proof with fresh randomness.
     ///
     /// Afterwards the proof no longer shows the headers of the proofs its last
@@ -1155,7 +1230,7 @@ where
         self,
         rng: &mut RNG,
         app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
-    ) -> Result<Stamp<ragu::CompressedProof<C>>, ragu::Error> {
+    ) -> Result<Stamp<ragu::CompressedProof<C>, A>, ragu::Error> {
         let (anchor, tachygram_set) = (self.anchor, self.tachygram_set);
         let (pcd, adjuncts) = self.transaction();
         let (compressed, _) = app.compress(&pcd, rng)?.into_parts();
@@ -1170,7 +1245,8 @@ where
 
 impl Stamp<Compressed> {
     /// Decompresses a wallet publication into a proof under the aggregator
-    /// profile, keeping the stamp's anchor, tachygram set and adjuncts.
+    /// profile, keeping its anchor and tachygram set and starting with no
+    /// adjuncts.
     ///
     /// `actions` and `tachygrams` are the set polynomials of the covered action
     /// digests and tachygrams. Ragu verifies the publication's proof while
@@ -1201,7 +1277,10 @@ impl Stamp<Compressed> {
         actions: &ActionSetPoly,
         tachygrams: &TachygramSetPoly,
     ) -> Result<
-        Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+        Stamp<
+            ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>,
+            BTreeSet<[u8; 32]>,
+        >,
         ragu::Error,
     > {
         let bridge = bridge_hash(self.tachygram_set.into()).into();
@@ -1216,7 +1295,7 @@ impl Stamp<Compressed> {
         Ok(Stamp {
             anchor: self.anchor,
             tachygram_set: self.tachygram_set,
-            adjuncts: self.adjuncts,
+            adjuncts: BTreeSet::new(),
             proof: Box::new(proof),
         })
     }
@@ -1260,7 +1339,7 @@ impl pool::AnchorSpan {
     }
 }
 
-impl<P: Proof> Stamp<P> {
+impl<P: Proof, A> Stamp<P, A> {
     /// Reconstruct the PCD header and verify the proof.
     ///
     /// # Soundness
@@ -1269,7 +1348,7 @@ impl<P: Proof> Stamp<P> {
     /// the [`bridge_hash`] of [`Self::tachygram_set`]. It matches the two
     /// online commitments to the accumulator of `action_digests` and the
     /// supplied tachygram accumulator. Each fixes its [set
-    /// polynomial](crate::collections::multiset) and thus its roots with
+    /// polynomial](crate::collections::multiset) and thus its members with
     /// multiplicity.
     ///
     /// Bundle coverage
