@@ -281,7 +281,7 @@ impl Header<Fp> for AnchorSpan {
 /// This step requires a stronger premise than collision resistance: it models
 /// the stamp absorption digest as a random function.
 ///
-/// Except with probability at most $2^{13} \cdot T \cdot Q/p$ across $T$
+/// Except with probability at most $2^{14} \cdot T \cdot Q/p$ across $T$
 /// challenges and $Q$ stamp absorption digests, the member polynomial $M$
 /// equals $X - a$ as [`AnchorSpan`] asserts for a single-absorption chain.
 ///
@@ -296,10 +296,10 @@ impl Header<Fp> for AnchorSpan {
 ///
 /// - When $M = X - c$ for a constant $c$, the constraint enforces $a = c$,
 ///   giving $M = X - a$.
-/// - Otherwise $X - M(X)$ is nonconstant of degree below $2^{13}$, and the
+/// - Otherwise $X - M(X)$ is nonconstant of degree below $2^{14}$, and the
 ///   constraint requires $a = \zeta - M(\zeta)$. Under the random-function
 ///   premise, any single challenge and digest output satisfy the equation with
-///   probability below $2^{13}/p$ in either draw order, summing to $2^{13}
+///   probability below $2^{14}/p$ in either draw order, summing to $2^{14}
 ///   \cdot T \cdot Q/p$ whereas checks on pre-challenge values avoid the factor
 ///   $Q$.
 #[derive(Debug)]

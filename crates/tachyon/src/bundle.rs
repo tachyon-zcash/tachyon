@@ -58,7 +58,7 @@
 //!
 //! `cvFeeMaxTachyon` is a canonical non-identity point. The bundle
 //! contributes `valueBalanceTachyon + vFeeTachyon` to the transaction balance.
-//! `nActionsTachyon` is at most 4095, the most actions whose tachygrams fit
+//! `nActionsTachyon` is at most 8191, the most actions whose tachygrams fit
 //! one set polynomial beside the bundle's fee change.
 //!
 //! The memo is effecting data, so it is covered by the transaction sighash
@@ -77,8 +77,7 @@
 //! | `cTachygrams`           | 32 bytes                 | commitment to the covered tachygram union  |
 //! | `nAdjunctsTachyon`      | compactSize              | number of adjuncts, `0` for an autonome    |
 //! | `vAdjunctsTachyon`      | 32 * nAdjunctsTachyon    | txids of the other covered transactions    |
-//! | `sizeProofTachyon`      | compactSize              | length of `proofTachyon` in bytes          |
-//! | `proofTachyon`          | `byte[sizeProofTachyon]` | the Ragu stamp proof                       |
+//! | `proofTachyon`          | proof type's length      | the Ragu stamp proof                       |
 //!
 //! `cTachygrams` is carried rather than derived, so full validation must
 //! confirm it against every covered bundle's pairs and fee change. Anchor
@@ -86,9 +85,9 @@
 //!
 //! `vAdjunctsTachyon` is strictly ascending by bytewise comparison, so it holds
 //! no repeat. Every adjunct holds at least its fee change, so a stamp with
-//! `2 * nActionsTachyon + nAdjunctsTachyon + 1 > 8191` is rejected after the
+//! `2 * nActionsTachyon + nAdjunctsTachyon + 1 > 16383` is rejected after the
 //! whole trailer is read. The standalone stamp reader checks
-//! `nAdjunctsTachyon + 1 <= 8191` before reading the adjunct list.
+//! `nAdjunctsTachyon + 1 <= 16383` before reading the adjunct list.
 //!
 //! In this crate, a stamped block item, [`TachyonBundle`], carries a
 //! [`Compressed`](stamp::Compressed) proof in `proofTachyon`.
