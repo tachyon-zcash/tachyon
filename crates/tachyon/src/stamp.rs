@@ -16,7 +16,6 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
     string::ToString as _,
-    vec,
     vec::Vec,
 };
 use core::error;
@@ -54,7 +53,7 @@ use crate::{
     keys::{ProofAuthorizingKey, private},
     pasta::{self, EpAffine, EqAffine, Fp},
     primitives::{ActionDigest, ActionSetCommit, Anchor, Tachygram, TachygramSetCommit},
-    serialization::{read_compactsize, write_compactsize},
+    serialization::{read_bytes, read_compactsize, write_compactsize},
     stamp::proof::{delegation, pool, spend, spendable},
     value, witness,
 };
@@ -357,8 +356,7 @@ impl<P: Proof<Cycle = Pasta>> Stamp<P> {
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let anchor = Anchor::read(&mut reader)?;
         let tachygram_set = TachygramSetCommit::read(&mut reader)?;
-        let mut bytes = vec![0; P::encoded_len()];
-        reader.read_exact(&mut bytes)?;
+        let bytes = read_bytes(reader, P::encoded_len())?;
         let proof = P::from_bytes(&bytes)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
         Ok(Self {
@@ -461,8 +459,7 @@ where
         };
 
         let proof = {
-            let mut bytes = vec![0u8; P::encoded_len()];
-            reader.read_exact(&mut bytes)?;
+            let bytes = read_bytes(reader, P::encoded_len())?;
             P::from_bytes(&bytes)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?
         };
