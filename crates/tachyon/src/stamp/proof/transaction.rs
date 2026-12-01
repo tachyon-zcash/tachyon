@@ -8,7 +8,10 @@ use ragu::{
     pasta::Pasta,
     primitives::{Element, GadgetExt as _, Point, allocator::Allocator, decompose_n, io::Write},
     step::{Encoded, HeaderInput, Index, Oracles, Prepared, Step},
-    udon::{curve::Affine as _, field::Field as _},
+    udon::{
+        curve::{Affine as _, EndomorphismAffine},
+        field::Field as _,
+    },
 };
 
 use super::{
@@ -137,12 +140,13 @@ impl Header<Fp> for Actions {
 ///   determines $\mathsf{cv}_\mathsf{feemax}$, $f$ and
 ///   $\mathsf{cm}_\mathsf{chg}$, which in turn determines $\mathsf{rcm}$,
 ///   $\mathsf{pk}$, $m - f$ and $\psi$, fixing the note and fee.
-/// - `tachygram_set_bridge` determines $T$'s accumulator. Producers write their
-///   two bridge hash wires here, which the [Recursion
-///   assumption](super#assumptions) ties to $T$ in the last output slot, while
-///   the native verifier recomputes
-///   [`bridge_hash`](crate::bridge_hash::bridge_hash) and no step reads the
-///   field.
+/// - `tachygram_set_bridge` determines $T$'s accumulator. Each step that
+///   outputs this header stores in this field the bridge hash Ragu supplies for
+///   $T$, the set in the step's last output slot. The [Recursion
+///   assumption](super#assumptions) ties that value to $T$. The native stamp
+///   verifier recomputes `tachygram_set_bridge` from $T$ with
+///   [`bridge_hash`](crate::bridge_hash::bridge_hash). [`TransactionLift`] also
+///   checks this field on its input.
 ///
 /// [`OutputBind`](super::output::OutputBind) holds `cm` and `pad` nonzero,
 /// [`SpendBind`](super::spend::SpendBind) both nullifiers, and
@@ -160,16 +164,17 @@ impl Header<Fp> for Actions {
 pub struct Transaction;
 
 #[derive(Gadget, Write)]
-pub struct TransactionOutput<'dr, D: Driver<'dr>> {
+pub struct TransactionOutput<'dr, D: Driver<'dr>, C: EndomorphismAffine<Base = D::F>> {
     pub anchor: Element<'dr, D>,
-    pub tachygram_set_bridge: [Element<'dr, D>; 2],
+    #[ragu(gadget)]
+    pub tachygram_set_bridge: Point<'dr, D, C>,
 }
 
 impl Header<Fp> for Transaction {
     /// `(tachygram_set_bridge, anchor)`
     type Data = (TachygramSetBridge, Anchor);
     type OnlinePolyCommit = (PolySlot<ActionSetPoly>, PolySlot<TachygramSetPoly>);
-    type Output = Kind![Fp; TransactionOutput<'_, _>];
+    type Output = Kind![Fp; TransactionOutput<'_, _, EpAffine>];
 
     const SUFFIX: Suffix = Suffix::new(6);
 
@@ -178,37 +183,10 @@ impl Header<Fp> for Transaction {
         allocator: &mut A,
         witness: DriverValue<D, Self::Data>,
     ) -> ragu::Result<Bound<'dr, D, Self::Output>> {
-        #[expect(
-            clippy::expect_used,
-            reason = "a bridge hash is the identity only under a discrete-log relation between its generators"
-        )]
-        let tachygram_set_bridge = witness.as_ref().map(|fields| {
-            EpAffine::from(fields.0)
-                .coordinates()
-                .expect("bridge hash is not the identity")
-        });
+        let (tachygram_set_bridge, anchor) = witness.cast();
         Ok(TransactionOutput {
-            anchor: Element::alloc(
-                dr,
-                allocator,
-                witness.as_ref().map(|fields| Fp::from(fields.1)),
-            )?,
-            tachygram_set_bridge: [
-                Element::alloc(
-                    dr,
-                    allocator,
-                    tachygram_set_bridge
-                        .as_ref()
-                        .map(|coordinates| coordinates.0),
-                )?,
-                Element::alloc(
-                    dr,
-                    allocator,
-                    tachygram_set_bridge
-                        .as_ref()
-                        .map(|coordinates| coordinates.1),
-                )?,
-            ],
+            anchor: Element::alloc(dr, allocator, anchor.map(Fp::from))?,
+            tachygram_set_bridge: Point::alloc(dr, tachygram_set_bridge.map(EpAffine::from))?,
         })
     }
 }
@@ -548,21 +526,12 @@ impl Step<Pasta> for TransactionMerge {
         merged_tachygrams.enforce_equal(dr, &expected_tachygrams)?;
         let left_anchor_element = left_encoded.as_gadget().anchor.clone();
         left_anchor_element.enforce_equal(dr, &right_encoded.as_gadget().anchor)?;
-        let tachygram_set_bridge = [
-            oracles.bridge_hash().x().clone(),
-            oracles.bridge_hash().y().clone(),
-        ];
-        let [x, y] = tachygram_set_bridge.each_ref().map(Element::value);
+        let tachygram_set_bridge = gadgets::bridge_hash::point(dr, oracles.bridge_hash())?;
+        let bridge_value = tachygram_set_bridge.value();
         let anchor_value = left_anchor_element.value();
         let data = D::just(|| {
-            #[expect(
-                clippy::expect_used,
-                reason = "the oracle supplies commitment coordinates"
-            )]
-            let bridge_hash = EpAffine::from_xy(*x.take(), *y.take())
-                .expect("the bridge hash commitment is a curve point");
             (
-                TachygramSetBridge::from(bridge_hash),
+                TachygramSetBridge::from(bridge_value.take()),
                 Anchor::from(*anchor_value.take()),
             )
         });
@@ -672,9 +641,17 @@ impl Step<Pasta> for ActionMerge {
 ///
 /// Opens the span members and both input and output action and tachygram sets.
 ///
+/// The lift keeps the tachygram set of its stamp (left) input, so it requires
+/// that input's `tachygram_set_bridge` to equal the one it writes. An input
+/// with any other bridge hash leaves the step unsatisfiable, so no valid lift
+/// proof exists for it.
+///
 /// # Soundness
 ///
-/// Follows [`ActionLift`], unchanged by fee leaves or an empty multiset.
+/// Follows [`ActionLift`], unchanged by fee leaves or an empty multiset. The
+/// equality compares against the bridge hash Ragu supplies for the output set;
+/// the step does not compute [`bridge_hash`](crate::bridge_hash::bridge_hash).
+/// Only the native stamp verifier recomputes it.
 #[derive(Debug)]
 pub struct TransactionLift;
 
@@ -722,9 +699,8 @@ impl Step<Pasta> for TransactionLift {
     where
         Self: 'dr,
     {
-        let left_encoded = Encoded::<D, Self::Left, HEADER_SIZE>::new(dr, &mut (), left.clone())?;
-        let right_encoded =
-            Encoded::<D, Self::Right, HEADER_SIZE>::new(dr, &mut (), right.clone())?;
+        let left_encoded = Encoded::<D, Self::Left, HEADER_SIZE>::new(dr, &mut (), left)?;
+        let right_encoded = Encoded::<D, Self::Right, HEADER_SIZE>::new(dr, &mut (), right)?;
         let AnchorSpanOutput {
             anchor_start,
             anchor_end,
@@ -741,19 +717,22 @@ impl Step<Pasta> for TransactionLift {
         let delta = anchor.sub(dr, &anchor_start);
         let membership = anchor_evaluation.mul(dr, &delta)?;
         membership.enforce_zero(dr)?;
-        // The output tachygram set copies the left one. With the honest bridge
-        // hash on both, the output's bridge hash is the left stamp's.
+        let tachygram_set_bridge = gadgets::bridge_hash::point(dr, oracles.bridge_hash())?;
+        let bridge_value = tachygram_set_bridge.value();
+        let anchor_value = anchor_end.value();
         let data = D::just(|| {
-            let (stamp_bridge, _) = left.take();
-            let (_, span_anchor_end) = right.take();
-            (stamp_bridge, span_anchor_end)
+            (
+                TachygramSetBridge::from(bridge_value.take()),
+                Anchor::from(*anchor_value.take()),
+            )
         });
+        left_encoded
+            .as_gadget()
+            .tachygram_set_bridge
+            .enforce_equal(dr, &tachygram_set_bridge)?;
         let encoded = Encoded::from_gadget(TransactionOutput {
             anchor: anchor_end,
-            tachygram_set_bridge: [
-                oracles.bridge_hash().x().clone(),
-                oracles.bridge_hash().y().clone(),
-            ],
+            tachygram_set_bridge,
         });
         Ok(((left_encoded, right_encoded, encoded), data, D::unit()))
     }
@@ -994,21 +973,13 @@ impl Step<Pasta> for FeeFuse {
             output_value.enforce_equal(dr, &expected)?;
         }
         let ActionsOutput { anchor } = left_encoded.as_gadget().clone();
-        let tachygram_set_bridge = [
-            oracles.bridge_hash().x().clone(),
-            oracles.bridge_hash().y().clone(),
-        ];
-        let [x, y] = tachygram_set_bridge.each_ref().map(Element::value);
+        let tachygram_set_bridge = gadgets::bridge_hash::point(dr, oracles.bridge_hash())?;
+        let bridge_value = tachygram_set_bridge.value();
+        let anchor_value = anchor.value();
         let data = D::just(|| {
-            #[expect(
-                clippy::expect_used,
-                reason = "the oracle supplies commitment coordinates"
-            )]
-            let bridge_hash = EpAffine::from_xy(*x.take(), *y.take())
-                .expect("the bridge hash commitment is a curve point");
             (
-                TachygramSetBridge::from(bridge_hash),
-                Anchor::from(*anchor.value().take()),
+                TachygramSetBridge::from(bridge_value.take()),
+                Anchor::from(*anchor_value.take()),
             )
         });
         let encoded = Encoded::from_gadget(TransactionOutput {
@@ -1145,21 +1116,12 @@ impl Step<Pasta> for FeeSeed {
         let tachygram_set = oracles.output(TachygramSetPoly::SLOT).open(dr, &z)?;
         let tachygram_factor = z.sub(dr, &fee_change);
         tachygram_set.enforce_equal(dr, &tachygram_factor)?;
-        let tachygram_set_bridge = [
-            oracles.bridge_hash().x().clone(),
-            oracles.bridge_hash().y().clone(),
-        ];
-        let [x, y] = tachygram_set_bridge.each_ref().map(Element::value);
+        let tachygram_set_bridge = gadgets::bridge_hash::point(dr, oracles.bridge_hash())?;
+        let bridge_value = tachygram_set_bridge.value();
         let anchor_value = anchor_element.value();
         let data = D::just(|| {
-            #[expect(
-                clippy::expect_used,
-                reason = "the oracle supplies commitment coordinates"
-            )]
-            let bridge_hash = EpAffine::from_xy(*x.take(), *y.take())
-                .expect("the bridge hash commitment is a curve point");
             (
-                TachygramSetBridge::from(bridge_hash),
+                TachygramSetBridge::from(bridge_value.take()),
                 Anchor::from(*anchor_value.take()),
             )
         });
@@ -1253,21 +1215,12 @@ impl Step<Pasta> for TransactionUnmerge {
         dividend_tachygrams.enforce_equal(dr, &expected_tachygrams)?;
         let left_anchor_element = left_encoded.as_gadget().anchor.clone();
         left_anchor_element.enforce_equal(dr, &right_encoded.as_gadget().anchor)?;
-        let tachygram_set_bridge = [
-            oracles.bridge_hash().x().clone(),
-            oracles.bridge_hash().y().clone(),
-        ];
-        let [x, y] = tachygram_set_bridge.each_ref().map(Element::value);
+        let tachygram_set_bridge = gadgets::bridge_hash::point(dr, oracles.bridge_hash())?;
+        let bridge_value = tachygram_set_bridge.value();
         let anchor_value = left_anchor_element.value();
         let data = D::just(|| {
-            #[expect(
-                clippy::expect_used,
-                reason = "the oracle supplies commitment coordinates"
-            )]
-            let bridge_hash = EpAffine::from_xy(*x.take(), *y.take())
-                .expect("the bridge hash commitment is a curve point");
             (
-                TachygramSetBridge::from(bridge_hash),
+                TachygramSetBridge::from(bridge_value.take()),
                 Anchor::from(*anchor_value.take()),
             )
         });

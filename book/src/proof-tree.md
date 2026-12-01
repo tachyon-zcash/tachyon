@@ -422,6 +422,7 @@ Step budgets split as follows.
 
 `OutputAction` and `FeeSeed` witness prover-chosen anchors, `SpendAction` copies the spendable's anchor via `SpendBind` and `SpendHeader`, and `FeeFuse` copies `Actions`'s anchor. `ActionMerge`, `TransactionMerge` and `TransactionUnmerge` equate their input anchors, while `ActionLift` and `TransactionLift` advance an anchor matching a span's start or member to that span's end.
 Every `Transaction`-emitting step writes its tachygram-set bridge hash to `tachygram_set_bridge`.
+`TransactionLift` keeps its stamp input's tachygram set, so it also requires that input's tachygram-set bridge hash to equal the one it writes.
 
 ## Rerandomization at trust boundaries
 
