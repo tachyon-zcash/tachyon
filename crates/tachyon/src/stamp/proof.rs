@@ -138,9 +138,12 @@ pub mod transaction;
 
 use alloc::boxed::Box;
 
-use ragu::{AcceleratedProver, Application, ApplicationBuilder, WalletRank, pasta::Pasta};
+use ragu::{
+    AcceleratedProver, Application, ApplicationBuilder, Rank, WalletRank, pasta::Pasta,
+    pcd::profile,
+};
 
-use crate::pasta;
+use crate::pasta::{self, Cycle};
 
 /// Eight payload elements for QR split/selection and bucket headers and one
 /// suffix element.
@@ -159,8 +162,13 @@ pub type App<'app> = Application<'app, Pasta, WalletRank, HEADER_SIZE, Accelerat
 /// # Errors
 ///
 /// Returns an error if step registration or application finalization fails.
-pub fn new_application() -> Result<Box<App<'static>>, ragu::Error> {
-    ApplicationBuilder::<Pasta, WalletRank, HEADER_SIZE, AcceleratedProver>::new()
+///
+/// The wallet passes `Pasta`, `WalletRank` and `()`. Another profile passes
+/// its cycle, its rank and its prover context.
+pub fn new_application<C: Cycle, R: Rank>(
+    context: <C::Profile as profile::Profile>::Context<'static, Pasta, R, AcceleratedProver>,
+) -> Result<Box<Application<'static, C, R, HEADER_SIZE, AcceleratedProver>>, ragu::Error> {
+    ApplicationBuilder::new()
         .register(delegation::NoteSeed)?
         .register(delegation::NullifierDerive)?
         .register(pool::UnspentFuse)?
@@ -200,6 +208,6 @@ pub fn new_application() -> Result<Box<App<'static>>, ragu::Error> {
         .register(transaction::FeeSeed)?
         .register(transaction::TransactionUnmerge)?
         .register(qr::QrSideSelect)?
-        .finalize(pasta::baked())
+        .finalize_with(pasta::baked(), context)
         .map(Box::new)
 }

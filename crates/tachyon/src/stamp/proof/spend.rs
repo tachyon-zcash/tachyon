@@ -7,7 +7,6 @@ use ragu::{
     gadgets::{Bound, Gadget, Kind},
     header::{Header, Padding, Suffix},
     maybe::Maybe as _,
-    pasta::Pasta,
     primitives::{Element, GadgetExt as _, Point, allocator::Allocator, io::Write},
     step::{Encoded, Index, Oracles, Step},
     udon::curve::EndomorphismAffine,
@@ -19,7 +18,7 @@ use crate::{
     keys::PaymentKey,
     note,
     nullifier::Nullifier,
-    pasta::{EpAffine, Fp, Fq},
+    pasta::{Cycle, EpAffine, Fp, Fq},
     primitives::Anchor,
     value,
 };
@@ -142,7 +141,7 @@ impl Header<Fp> for SpendHeader {
 #[derive(Debug)]
 pub struct SpendBind;
 
-impl Step<Pasta> for SpendBind {
+impl<C: Cycle> Step<C> for SpendBind {
     type Aux<'source> = ();
     type Left = NoteSpendable;
     type Output = SpendHeader;
@@ -155,7 +154,7 @@ impl Step<Pasta> for SpendBind {
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>, const HEADER_SIZE: usize>(
         &self,
         dr: &mut D,
-        _oracles: &mut Oracles<'_, 'dr, D, Pasta, Self>,
+        _oracles: &mut Oracles<'_, 'dr, D, C, Self>,
         witness: DriverValue<D, Self::Witness<'source>>,
         left: DriverValue<D, <Self::Left as Header<Fp>>::Data>,
         right: DriverValue<D, <Self::Right as Header<Fp>>::Data>,

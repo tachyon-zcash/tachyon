@@ -1,3 +1,4 @@
+use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
 
 use super::*;
@@ -36,7 +37,7 @@ fn positive_spans_zero_to_max_money() {
 
 #[test]
 fn fee_fuse_rejects_maximum_above_max_money() {
-    let app = new_application().unwrap();
+    let app = new_application::<Pasta, WalletRank>(()).unwrap();
     let rng = &mut StdRng::seed_from_u64(0);
     let note = Note {
         pk: PaymentKey::from(Fp::from(11)),
