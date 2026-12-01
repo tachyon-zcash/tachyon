@@ -538,7 +538,7 @@ pub(crate) mod circuit {
         anchor_next: &Element<'dr, D>,
         discriminant: &Element<'dr, D>,
         profile: (&Element<'dr, D>, &Element<'dr, D>),
-        bridge_hash: &[Element<'dr, D>; 2],
+        bridge_hash: &(Element<'dr, D>, Element<'dr, D>),
     ) -> Result<Element<'dr, D>> {
         let sponge = init(dr, QR_BUCKET_DOMAIN);
         absorb(
@@ -551,8 +551,8 @@ pub(crate) mod circuit {
                 discriminant,
                 profile.0,
                 profile.1,
-                &bridge_hash[0],
-                &bridge_hash[1],
+                &bridge_hash.0,
+                &bridge_hash.1,
             ],
         )?
         .squeeze(dr)
