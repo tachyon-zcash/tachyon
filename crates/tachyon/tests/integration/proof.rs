@@ -218,7 +218,7 @@ fn transaction_lift_accepts_only_anchors_the_span_holds() {
             Some("a transaction anchor outside the span"),
         ),
     ] {
-        let (digests, _) = bundle.verify_covered(&[]).unwrap();
+        let (digests, _) = bundle.verify_covered().unwrap();
         let stamp = bundle.stamp;
         let transaction_pcd = stamp.proof.carry::<transaction::Transaction>((
             app.bridge_hash(stamp.tachygram_set.into()).unwrap().into(),

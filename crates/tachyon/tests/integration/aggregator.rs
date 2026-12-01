@@ -44,9 +44,10 @@ fn decompressed(
         AcceleratedProver,
     >,
     bundle: &Bundle<Stamp<Compressed>>,
-) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>> {
+) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>, BTreeSet<[u8; 32]>>
+{
     let actions = bundle
-        .verify_covered(&[])
+        .verify_covered()
         .unwrap()
         .0
         .into_iter()
@@ -66,7 +67,7 @@ fn decompress_checks_the_proof_against_the_polynomials_only() {
     let anchor = Anchor::random(rng);
     let host = compressed(wallet, &zero_action(wallet, anchor).1);
     let actions = host
-        .verify_covered(&[])
+        .verify_covered()
         .unwrap()
         .0
         .into_iter()
@@ -103,7 +104,7 @@ fn wallet_publications_merge_and_unmerge() {
     let right = compressed(wallet, &zero_action(wallet, anchor).1);
     let left_work = decompressed(rng, &app, &left);
     let right_work = decompressed(rng, &app, &right);
-    let (digests, commitment) = left.verify_covered(&[]).unwrap();
+    let (digests, commitment) = left.verify_covered().unwrap();
     let mut union = digests.clone();
     union.push(right.fee.digest(right.fee_auth));
     let id = mock_txid(&right);
@@ -217,7 +218,7 @@ fn merge_and_unmerge_keep_a_repeated_root_with_multiplicity() {
         .unwrap()
         .compress(rng, &app)
         .unwrap();
-    let (digests, commitment) = first.verify_covered(&[]).unwrap();
+    let (digests, commitment) = first.verify_covered().unwrap();
     assert_eq!(published.tachygram_set, commitment);
     assert!(published.verify_proof(rng, &app, digests).unwrap());
 }
@@ -236,7 +237,7 @@ fn untouched_wallet_import_verifies_after_aggregator_compression() {
         .unwrap();
     assert!(
         stamp
-            .verify_proof(rng, &app, body.verify_covered(&[]).unwrap().0)
+            .verify_proof(rng, &app, body.verify_covered().unwrap().0)
             .unwrap()
     );
 }

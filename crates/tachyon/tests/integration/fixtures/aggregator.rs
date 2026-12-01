@@ -4,7 +4,7 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 use core::hash::{Hash as _, Hasher as _};
 use std::hash::DefaultHasher;
 
@@ -67,13 +67,17 @@ pub(crate) fn imported(
         AcceleratedProver,
     >,
     bundle: &Bundle<Stamp<Uncompressed>>,
-) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>> {
+) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>, BTreeSet<[u8; 32]>>
+{
     static IMPORTED: Proved<
-        Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+        Stamp<
+            ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>,
+            BTreeSet<[u8; 32]>,
+        >,
     > = Proved::new("imported_stamp");
     IMPORTED.get(&stamp_key(bundle), |rng| {
         let body = compressed(app.context().wallet(), bundle);
-        let actions = body.verify_covered(&[]).unwrap().0.into_iter().collect();
+        let actions = body.verify_covered().unwrap().0.into_iter().collect();
         let tachygrams = body
             .actions
             .iter()
@@ -98,9 +102,13 @@ pub(crate) fn aggregated(
     >,
     left: &Bundle<Stamp<Uncompressed>>,
     right: &Bundle<Stamp<Uncompressed>>,
-) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>> {
+) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>, BTreeSet<[u8; 32]>>
+{
     static AGGREGATED: Proved<
-        Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+        Stamp<
+            ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>,
+            BTreeSet<[u8; 32]>,
+        >,
         (Vec<u8>, Vec<u8>, [u8; 32]),
     > = Proved::new("aggregated_stamp");
     let right_txid = mock_txid(right);
@@ -126,7 +134,10 @@ pub(crate) fn verify_on(
     >,
     rng: &mut StdRng,
     host: &Bundle<Stamp<Uncompressed>>,
-    stamp: Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+    stamp: Stamp<
+        ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>,
+        BTreeSet<[u8; 32]>,
+    >,
     adjuncts: &[&Bundle<()>],
 ) -> Result<TachygramSetCommit, VerificationError> {
     let published = stamp

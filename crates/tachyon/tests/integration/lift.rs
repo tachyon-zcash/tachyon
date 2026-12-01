@@ -59,7 +59,7 @@ fn check_lift(
         .compress(rng, wallet)
         .unwrap();
     let body = signed.with_stamp(stamp);
-    let (digests, tachygrams) = body.verify_covered(&[]).unwrap();
+    let (digests, tachygrams) = body.verify_covered().unwrap();
     let action_set = digests.iter().copied().collect::<ActionSetPoly>();
     let tachygram_set = body
         .actions
@@ -67,7 +67,6 @@ fn check_lift(
         .flat_map(|action| <[Tachygram; 2]>::from(action.tachygrams))
         .chain([body.fee_auth])
         .collect::<TachygramSetPoly>();
-    let adjuncts = body.stamp.adjuncts.clone();
     let imported = body
         .stamp
         .decompress(rng, app, &action_set, &tachygram_set)
@@ -78,7 +77,7 @@ fn check_lift(
 
     let lifted = unchanged.lift(rng, app, spans).unwrap();
     assert_eq!(lifted.anchor, end);
-    assert_eq!(lifted.adjuncts, adjuncts);
+    assert!(lifted.adjuncts.is_empty());
     let publication = lifted
         .rerandomize(rng, app)
         .unwrap()

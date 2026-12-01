@@ -1,28 +1,30 @@
 //! Tachyon transaction bundles.
 //!
-//! A bundle is parameterized by stamp state `S: StampState`.
+//! A bundle is parameterized by its stamp `S`.
 //! Its body is constant through stamp transformations; only the stamp changes.
 //!
-//! - `Bundle<Stamp<P>>`: bundle with a stamp, listing the txids of the other
-//!   transactions whose bundles it covers
+//! - `Bundle<Autonome>`: a wallet publication covering only its own body
 //! - `Bundle<Aggregate>`: an aggregator publication listing the other txids it
 //!   covers
 //! - `Bundle<()>`: stamp removed, covered by an aggregate that lists this
 //!   bundle's txid
+//! - `Bundle<Stamp<Uncompressed>>`: a full-wallet bundle for private workflows
 //! - [`TachyonBundle`]: enum of the on-wire forms for block items
+//!
+//! Only compressed proofs appear in block items.
 //!
 //! # Consensus wire format
 //!
 //! The first byte `tachyonBundleState` selects the bundle state and, for a
 //! proof stamp, the proof's profile:
 //!
-//! | value         | state         | bundle contents                       |
-//! | ------------- | ------------- | ------------------------------------- |
-//! | `0b0000_0000` | non-tachyon   | no bundle                             |
-//! | `0b0000_0001` | stamped       | bundle with anchor, tachygrams, proof |
-//! | `0b0000_0010` | stripped      | bundle with tachygrams and no proof   |
-//! | `0b0000_0011` | aggregated    | bundle with an aggregator-profile proof |
-//! | `...`         | *reserved*    | *n/a*                                 |
+//! | value         | state       | bundle contents                         |
+//! | ------------- | ----------- | --------------------------------------- |
+//! | `0b0000_0000` | non-tachyon | no bundle                               |
+//! | `0b0000_0001` | stamped     | bundle with a wallet-profile proof      |
+//! | `0b0000_0010` | stripped    | bundle with tachygrams and no proof     |
+//! | `0b0000_0011` | aggregated  | bundle with an aggregator-profile proof |
+//! | `...`         | *reserved*  | *n/a*                                   |
 //!
 //! Any other byte is invalid. Stripped innocents and adjuncts share the same
 //! wire layout (both write `0x02` + body + the stripped trailer).
@@ -79,8 +81,8 @@
 //! | ----------------------- | ------------------------ | ------------------------------------------ |
 //! | `anchorTachyon`         | 32 bytes                 | pool state reference                       |
 //! | `cTachygrams`           | 32 bytes                 | commitment to the covered tachygram union  |
-//! | `nAdjunctsTachyon`      | compactSize              | number of adjuncts in either stamped state |
-//! | `vAdjunctsTachyon`      | 32 * nAdjunctsTachyon    | txids of the other covered transactions    |
+//! | `nAdjunctsTachyon`      | compactSize              | aggregate only: number of adjuncts    |
+//! | `vAdjunctsTachyon`      | 32 * nAdjunctsTachyon    | aggregate only: strictly ascending txids   |
 //! | `proofTachyon`          | proof type's length      | the Ragu stamp proof                       |
 //!
 //! `cTachygrams` is carried rather than derived, so full validation must
@@ -93,18 +95,20 @@
 //! whole trailer is read. The standalone stamp reader checks
 //! `nAdjunctsTachyon + 1 <= 16383` before reading the adjunct list.
 //!
-//! In this crate, a stamped block item, [`TachyonBundle`], carries a
-//! [`Compressed`](stamp::Compressed) proof in `proofTachyon`.
-//! `Bundle<Stamp<Uncompressed>>` uses the same `0x01` layout.
+//! A stamped bundle carries a wallet's [`Compressed`](stamp::Compressed) proof
+//! under `0x01`, or an aggregator's compressed proof under the aggregator
+//! profile under `0x03`. Consensus specifies which proof to read, so the
+//! reader knows the frame length. For typed private reads and writes, a
+//! full-wallet bundle uses the same trailer with an uncompressed frame.
+//! Block items carry only compressed proofs.
 //!
 //! ## Stripped stamp
 //!
 //! When `tachyonBundleState == 2`, the stamp trailer is empty.
 //!
-//! The transaction `auth_digest` contribution commits either stamp as
-//! `hStampTachyon`, over the adjunct list and `hStampProofTachyon`. A stripped
-//! stamp has neither and takes the empty-input stamp hash. See
-//! [`blake2b::stamp_digest`].
+//! `hStampTachyon` hashes the adjunct txids followed by the proof digest.
+//! An autonome contributes no adjunct bytes. A stripped stamp takes the
+//! empty-input stamp hash. See [`blake2b::stamp_digest`].
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -114,9 +118,12 @@ use core::{cmp::Ordering, iter, ops::Neg as _};
 
 use corez::io::{self, Read, Write};
 use derive_more::{Debug, Display, Eq as TotalEq, Error, From, IsVariant, PartialEq, TryInto};
+use polynomials::AggregatorRank;
 use ragu::{
     AcceleratedProver, Application, Rank as _, WalletRank,
+    circuits::polynomials,
     pasta::Pasta,
+    pcd::profile::{Aggregator, Profiled},
     udon::{curve::Affine as _, field::Field as _},
 };
 use rand_core::CryptoRng;
@@ -681,18 +688,32 @@ impl<P: stamp::Proof> Bundle<Stamp<P>>
 where
     Stamp<P>: StampState,
 {
-    /// Whether this is a wallet stamp listing no adjuncts.
-    #[must_use]
-    pub fn is_autonome(&self) -> bool {
-        Stamp::<P>::state_byte() == StateByte::Stamped && self.stamp.adjuncts.is_empty()
+    /// Verify that the wallet stamp covers its carrying bundle.
+    ///
+    /// # Errors
+    /// Returns an error for duplicate, excessive, or uncommitted members.
+    pub fn verify_covered(
+        &self,
+    ) -> Result<(Vec<ActionDigest>, TachygramSetCommit), VerifyCoverageError> {
+        self.covered_sets(&[])
     }
 
-    /// Whether this is an aggregator stamp or a wallet stamp listing adjuncts.
-    #[must_use]
-    pub fn is_aggregate(&self) -> bool {
-        !self.is_autonome()
+    /// Verify this bundle's signatures, coverage and wallet proof.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if a check fails or the proof is
+    /// disproved.
+    pub fn verify<RNG: CryptoRng>(
+        &self,
+        rng: &mut RNG,
+        app: &Application<'_, P::Cycle, P::Rank, HEADER_SIZE, AcceleratedProver>,
+        sighash: &[u8; 32],
+    ) -> Result<TachygramSetCommit, VerificationError> {
+        self.verify_with(rng, app, sighash, &[])
     }
+}
 
+impl Bundle<stamp::Aggregate> {
     /// Verify that the stamp covers this bundle and the given adjuncts,
     /// returning the covered action and fee digests and the tachygram set
     /// commitment.
@@ -712,6 +733,40 @@ where
     /// Panics when digesting a hand-built bundle holding an identity `cv` or
     /// `rk`.
     pub fn verify_covered(
+        &self,
+        adjuncts: &[&Bundle<()>],
+    ) -> Result<(Vec<ActionDigest>, TachygramSetCommit), VerifyCoverageError> {
+        self.covered_sets(adjuncts)
+    }
+
+    /// Verify the host signatures, coverage of the host and adjuncts, and
+    /// aggregator proof.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if a check fails or the proof is
+    /// disproved.
+    pub fn verify<RNG: CryptoRng>(
+        &self,
+        rng: &mut RNG,
+        app: &Application<
+            '_,
+            Profiled<Pasta, Aggregator<HEADER_SIZE>>,
+            AggregatorRank,
+            HEADER_SIZE,
+            AcceleratedProver,
+        >,
+        sighash: &[u8; 32],
+        adjuncts: &[&Bundle<()>],
+    ) -> Result<TachygramSetCommit, VerificationError> {
+        self.verify_with(rng, app, sighash, adjuncts)
+    }
+}
+
+impl<P: stamp::Proof, A> Bundle<Stamp<P, A>>
+where
+    Stamp<P, A>: StampState,
+{
+    fn covered_sets(
         &self,
         adjuncts: &[&Bundle<()>],
     ) -> Result<(Vec<ActionDigest>, TachygramSetCommit), VerifyCoverageError> {
@@ -790,30 +845,7 @@ where
             .verify_proof(rng, app, action_digests.iter().copied())
     }
 
-    /// Verify everything about this bundle, returning the tachygram set
-    /// commitment that anchor advancement absorbs. Does not verify any
-    /// details about the provided adjuncts.
-    ///
-    /// - Signatures are valid
-    /// - The stamp covers this bundle and the adjuncts
-    /// - Proof is correct
-    ///
-    /// The adjuncts are the stripped bundles the stamp's
-    /// [`adjuncts`](Stamp::adjuncts) lists, looked up by txid. This method
-    /// does not read the list.
-    ///
-    /// If you need more control, call each verify method directly.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`VerificationError`] if any of those checks fails, or if the
-    /// proof is disproved.
-    ///
-    /// # Panics
-    ///
-    /// Panics when digesting a hand-built bundle holding an identity `cv` or
-    /// `rk`.
-    pub fn verify<RNG: CryptoRng>(
+    fn verify_with<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
         app: &Application<'_, P::Cycle, P::Rank, HEADER_SIZE, AcceleratedProver>,
@@ -824,7 +856,7 @@ where
             .map_err(VerificationError::Signatures)?;
 
         let (covered_digests, tachygram_set) = self
-            .verify_covered(adjuncts)
+            .covered_sets(adjuncts)
             .map_err(VerificationError::Coverage)?;
 
         if self
@@ -1107,11 +1139,10 @@ impl<S: StampState> Bundle<S> {
 pub enum TachyonBundle {
     /// No bundle.
     NoBundle,
-    /// A bundle with its own proof (autonome or aggregate).
-    Proven(Bundle<Stamp<stamp::Compressed>>),
+    /// A bundle with its own wallet-published proof.
+    Autonome(Bundle<stamp::Autonome>),
     /// A bundle with its own aggregator-published proof (an aggregate, or a
     /// transaction the aggregator lifted or reduced).
-    #[is_variant(ignore)]
     Aggregate(Bundle<stamp::Aggregate>),
     /// A bundle with no internal proof (adjunct).
     Adjunct(Bundle<()>),
@@ -1122,8 +1153,8 @@ impl PartialEq for TachyonBundle {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
         match *self {
             Self::NoBundle => other.is_no_bundle(),
-            Self::Proven(ref bundle) => {
-                other.is_proven()
+            Self::Autonome(ref bundle) => {
+                other.is_autonome()
                     && bundle.commitment() == other.commitment()
                     && bundle.auth_digest() == other.auth_digest()
             },
@@ -1158,7 +1189,7 @@ impl TachyonBundle {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
         match *self {
             Self::NoBundle => None,
-            Self::Proven(ref bundle) => Some(bundle),
+            Self::Autonome(ref bundle) => Some(bundle),
             Self::Aggregate(ref bundle) => Some(bundle),
             Self::Adjunct(ref bundle) => Some(bundle),
         }
@@ -1180,7 +1211,7 @@ impl TachyonBundle {
 
         Ok(match state {
             StateByte::NoBundle => Self::NoBundle,
-            StateByte::Stamped => Self::Proven(Bundle::read_after_state(&mut reader)?),
+            StateByte::Stamped => Self::Autonome(Bundle::read_after_state(&mut reader)?),
             StateByte::Stripped => Self::Adjunct(Bundle::read_after_state(&mut reader)?),
             StateByte::Aggregated => Self::Aggregate(Bundle::read_after_state(&mut reader)?),
         })
@@ -1196,7 +1227,7 @@ impl TachyonBundle {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
         match *self {
             Self::NoBundle => StateByte::NoBundle.write(writer),
-            Self::Proven(ref stamped) => stamped.write(writer),
+            Self::Autonome(ref stamped) => stamped.write(writer),
             Self::Aggregate(ref stamped) => stamped.write(writer),
             Self::Adjunct(ref stamped) => stamped.write(writer),
         }
@@ -1209,7 +1240,7 @@ impl TachyonBundle {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
         match *self {
             Self::NoBundle => *blake2b::AUTH_DIGEST_NO_BUNDLE,
-            Self::Proven(ref stamped) => stamped.auth_digest(),
+            Self::Autonome(ref stamped) => stamped.auth_digest(),
             Self::Aggregate(ref stamped) => stamped.auth_digest(),
             Self::Adjunct(ref stamped) => stamped.auth_digest(),
         }
@@ -1222,33 +1253,9 @@ impl TachyonBundle {
         #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
         match *self {
             Self::NoBundle => *blake2b::COMMIT_NO_BUNDLE,
-            Self::Proven(ref stamped) => stamped.commitment(),
+            Self::Autonome(ref stamped) => stamped.commitment(),
             Self::Aggregate(ref stamped) => stamped.commitment(),
             Self::Adjunct(ref stamped) => stamped.commitment(),
-        }
-    }
-
-    /// Whether this bundle has a stamp listing at least one adjunct.
-    #[must_use]
-    pub fn is_aggregate(&self) -> bool {
-        #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
-        match *self {
-            Self::NoBundle => false,
-            Self::Proven(ref stamped) => stamped.is_aggregate(),
-            Self::Aggregate(ref _stamped) => true,
-            Self::Adjunct(ref _stamped) => false,
-        }
-    }
-
-    /// Whether this bundle has a stamp listing no adjuncts.
-    #[must_use]
-    pub fn is_autonome(&self) -> bool {
-        #[expect(clippy::ref_patterns, reason = "match needs explicit ref")]
-        match *self {
-            Self::NoBundle => false,
-            Self::Proven(ref stamped) => stamped.is_autonome(),
-            Self::Aggregate(ref _stamped) => false,
-            Self::Adjunct(ref _stamped) => false,
         }
     }
 }
