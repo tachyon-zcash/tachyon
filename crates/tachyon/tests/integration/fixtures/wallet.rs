@@ -97,28 +97,7 @@ pub(crate) fn merged(
     let stamp = MERGES.get(&key, |rng| {
         left.stamp
             .clone()
-            .merge(
-                rng,
-                app,
-                (
-                    &left
-                        .actions
-                        .iter()
-                        .map(|action| (action.descriptor, action.tachygrams))
-                        .collect(),
-                    &BTreeMap::from([(left.fee, left.fee_auth)]),
-                ),
-                (
-                    right.stamp.clone(),
-                    right_txid,
-                    &right
-                        .actions
-                        .iter()
-                        .map(|action| (action.descriptor, action.tachygrams))
-                        .collect(),
-                    &BTreeMap::from([(right.fee, right.fee_auth)]),
-                ),
-            )
+            .merge(rng, app, right.stamp.clone(), right_txid)
             .unwrap()
     });
     Bundle {

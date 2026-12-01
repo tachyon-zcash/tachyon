@@ -378,37 +378,13 @@ fn based_aggregate_with_two_adjuncts() {
 
     let sighash = mock_sighash(becomes_based.commitment());
 
-    let based_desc = becomes_based
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let based_fees = BTreeMap::from([(becomes_based.fee, becomes_based.fee_auth)]);
-    let innocent_desc = [&autonome_a, &autonome_b]
-        .into_iter()
-        .flat_map(|bundle| {
-            bundle
-                .actions
-                .iter()
-                .map(|action| (action.descriptor, action.tachygrams))
-        })
-        .collect();
-    let innocent_fees = [&autonome_a, &autonome_b]
-        .into_iter()
-        .map(|bundle| (bundle.fee, bundle.fee_auth))
-        .collect();
     let innocent_stamp = merged(app, &autonome_a, &autonome_b).stamp;
     let (txid_a, txid_b) = (mock_txid(&autonome_a), mock_txid(&autonome_b));
     assert_eq!(innocent_stamp.adjuncts, BTreeSet::from([txid_b]));
 
     let based_stamp = becomes_based
         .stamp
-        .merge(
-            rng,
-            app,
-            (&based_desc, &based_fees),
-            (innocent_stamp, txid_a, &innocent_desc, &innocent_fees),
-        )
+        .merge(rng, app, innocent_stamp, txid_a)
         .unwrap();
 
     becomes_based.stamp = based_stamp;
@@ -1467,39 +1443,10 @@ fn bundle_lift_over_an_aggregate() {
     let (_, zero) = zero_action(app, pool.entry_anchor(epoch1));
 
     let seed = zero.stamp.clone();
-    let zero_desc = zero
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let zero_fees = BTreeMap::from([(zero.fee, zero.fee_auth)]);
-    let adjunct_desc = [&autonome_a, &autonome_b]
-        .into_iter()
-        .flat_map(|bundle| {
-            bundle
-                .actions
-                .iter()
-                .map(|action| (action.descriptor, action.tachygrams))
-        })
-        .collect();
-    let adjunct_fees = [&autonome_a, &autonome_b]
-        .into_iter()
-        .map(|bundle| (bundle.fee, bundle.fee_auth))
-        .collect();
     let adjunct_stamp = merged(app, &autonome_a, &autonome_b).stamp;
     let innocent = Bundle {
         stamp: seed
-            .merge(
-                rng,
-                app,
-                (&zero_desc, &zero_fees),
-                (
-                    adjunct_stamp,
-                    mock_txid(&autonome_a),
-                    &adjunct_desc,
-                    &adjunct_fees,
-                ),
-            )
+            .merge(rng, app, adjunct_stamp, mock_txid(&autonome_a))
             .unwrap(),
         ..zero
     };

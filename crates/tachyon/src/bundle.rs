@@ -692,7 +692,7 @@ impl Bundle<Stamp<stamp::Uncompressed>> {
     }
 }
 
-impl<P: stamp::Proof> Bundle<Stamp<P>> {
+impl<P: stamp::Proof<Cycle = Pasta, Rank = WalletRank>> Bundle<Stamp<P>> {
     /// Read a stamped bundle, including the combined coverage bound.
     ///
     /// # Errors

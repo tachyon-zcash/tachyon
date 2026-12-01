@@ -42,7 +42,9 @@ It retains its fee descriptor and binding signature, and the aggregate that cove
 
 The intended rule requires a compressed stamp proof in the mempool or a block: wallets publish compressed proofs, aggregators uncompress them for aggregation, and miners recompress them for a block.
 
-In the crate today, `Plan::prove` returns an uncompressed stamp. Lifting, merging and unmerging take that form. `Stamp::compress` produces the compressed form, and the crate has no inverse operation.
+A wallet proves a full stamp proof, then rerandomizes and compresses it for publication. To aggregate a publication, an aggregator decompresses it into a full proof under the aggregator profile. Decompression takes both set polynomials, which the aggregator builds from the action digests and tachygrams of the covered bundles. It verifies the wallet proof and rejects polynomials that do not match the proof's commitments, so the aggregator does not verify that proof separately. It checks nothing else: an aggregator that needs the bundle signatures or the stamp's coverage checks them before decompressing. The full proof carries both polynomials, so merging and unmerging need only the other stamp and its host txid: the txid of its host transaction, the one transaction it covers but does not list as an adjunct. Wallet and aggregator stamps merge, unmerge, rerandomize and compress through the same operations. After the last merge or unmerge, the aggregator compresses the proof. Ragu's rerandomization hides its input only under the standard profile, so it does not hide which proofs an aggregator proof consumed. A compressed aggregator stamp can be verified but not decompressed, so an aggregator that keeps working keeps the full proof.
+
+Merging multiplies the two stamps' set polynomials, so the merged stamp covers both multisets, and a root both cover appears twice. Unmerging divides by the divisor's set polynomials. Neither checks its operands: proofs at different anchors, or a divisor that covers a root the dividend does not, yield a proof that fails verification, and the caller ensures the merged multisets fit one set polynomial. The aggregator merges only proofs that share no tachygram: proofs that share one prove an aggregate that bundle validation rejects. A wrong host txid gives an adjunct list that consensus rejects.
 
 Aggregators collect autonomes or existing aggregates and merge their stamps:
 
@@ -53,10 +55,10 @@ Aggregators collect autonomes or existing aggregates and merge their stamps:
    - Merge tachygrams (exclusive sets)
    - Merge proofs
    - List the `txid` of the one transaction the absorbed stamp covers without listing
-5. For an innocent aggregate, prove its own zero fee with `FeeSeed` and merge the others' stamps into it
+5. For an innocent aggregate, prove its own zero fee with `FeeSeed` and merge the others' decompressed proofs into it
 6. Publish aggregate transaction with its [adjunct list](#adjunct-list)
 
-An innocent aggregate is a bundle with its own [max fee note](./fee.md#max-fee-note), so its stamp covers its own fee descriptor as well as the adjuncts'. Its stamp comes from an empty `Plan::prove`, which runs `FeeSeed`, and then absorbs the adjuncts' stamps with `Stamp::merge`.
+An innocent aggregate is a bundle with its own [max fee note](./fee.md#max-fee-note), so its stamp covers its own fee descriptor as well as the adjuncts'. Its stamp proof starts from `FeeSeed` alone. The aggregator compresses and decompresses it like any wallet publication, then merges the adjuncts' decompressed proofs into it. `FeeSeed` consumes no other transaction's proof, so that compressed proof links to nothing private, and it never leaves the aggregator.
 
 Tachygrams covered by a stamp must be distinct.
 [Bundle validation](./bundle.md#stamp-trailer) derives their union from the covered actions' pairs and covered bundles' fee changes, rejects repeated members, and checks its commitment.
@@ -65,7 +67,7 @@ Validation recomputes `cTachygrams` from the derived union, so such a stamp fail
 An honest aggregator never merges stamps whose tachygram sets overlap.
 
 The derived union holds at most $2^{14} - 1$ tachygrams, so one aggregate covers at most 8,191 actions, with each covered bundle's fee change also taking space.
-This follows from Ragu's production rank and is not a policy limit.
+The proof system's rank limits a set polynomial to 16,384 coefficients, including its leading one. Wallet and aggregator proofs use the same rank, so a larger union cannot be encoded in the merged witness.
 
 ### Strip to produce Adjuncts {#strip-to-produce-adjuncts}
 

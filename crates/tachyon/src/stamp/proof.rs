@@ -37,11 +37,14 @@
 //!   slot. Unopened output slots hold the constant one, and no registered step
 //!   can open a `Padding` slot. Ragu binds the two bridge hash wires to a
 //!   bridge hash of the last output slot's accumulator outside the step
-//!   circuit. Every tree consists of steps registered in [`new_application`],
-//!   Ragu's unit-header bootstrap step, and Ragu's rerandomization step.
-//!   Rerandomization preserves the input header and each online polynomial, so
-//!   header documentation lists only registered producers. The application uses
-//!   Ragu's standard profile, which includes no decompression step.
+//!   circuit. Both applications register the same Tachyon steps alongside
+//!   Ragu's unit-header bootstrap and rerandomization. The standard wallet
+//!   profile has no decompression step. The aggregator application also admits
+//!   decompression: it verifies a wallet proof under the captured wallet
+//!   registry and binds the same header and both online commitments. Thus an
+//!   import preserves the wallet assertion, just as rerandomization preserves
+//!   the input header and each online polynomial. Header documentation lists
+//!   only the Tachyon steps that produce the assertion.
 //! - **Poseidon.** See [tagged hashing](crate::digest::poseidon#injectivity)
 //!   and the [stamp-absorption random-function
 //!   premise](pool::AnchorSpanSeed#soundness) used by `AnchorSpanSeed` alone.
@@ -163,8 +166,10 @@ pub type App<'app> = Application<'app, Pasta, WalletRank, HEADER_SIZE, Accelerat
 ///
 /// Returns an error if step registration or application finalization fails.
 ///
-/// The wallet passes `Pasta`, `WalletRank` and `()`. Another profile passes
-/// its cycle, its rank and its prover context.
+/// The wallet passes `Pasta`, `WalletRank` and `()`. An aggregator passes its
+/// profiled cycle, its rank and a
+/// [`Decompression`](ragu::pcd::profile::Decompression) of the wallet
+/// application.
 pub fn new_application<C: Cycle, R: Rank>(
     context: <C::Profile as profile::Profile>::Context<'static, Pasta, R, AcceleratedProver>,
 ) -> Result<Box<Application<'static, C, R, HEADER_SIZE, AcceleratedProver>>, ragu::Error> {

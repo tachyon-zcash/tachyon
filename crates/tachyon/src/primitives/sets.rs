@@ -9,14 +9,27 @@
 //! its fewer than $2^{14}$ members.
 //! The wrappers accept arbitrary polynomials and points.
 
-use core::iter;
+extern crate alloc;
+
+use alloc::{vec, vec::Vec};
+use core::{
+    iter,
+    ops::{Div, Mul},
+};
 
 use corez::io::{self, Read, Write};
 use derive_more::{AsRef, Debug, Eq as TotalEq, From, Into, PartialEq};
 use ragu::{
-    Cycle as _, Polynomial, WalletRank,
+    Cycle as _, Pcd, Polynomial, Rank, WalletRank,
+    header::{Has, Header},
     pasta::Pasta,
-    udon::curve::{Affine as _, Projective as _},
+    udon::{
+        curve::{Affine as _, Projective as _},
+        exec::{ExecutionOptions, SerialExecutor},
+        fft::{Domain, Expansion, Transform},
+        field::Field as _,
+        polynomial::divide_monic_in_place,
+    },
 };
 
 use super::{ActionDigest, Anchor, PolySlot, Tachygram};
@@ -160,6 +173,244 @@ impl ActionSetPoly {
                 .commit(Pasta::host_generators(pasta::baked()))
                 .to_affine(),
         )
+    }
+}
+
+impl PolySlot<ActionSetPoly> {
+    /// The action set polynomial `pcd` carries at this slot.
+    #[expect(clippy::expect_used, reason = "Has::INDEX names one of the slots")]
+    #[expect(
+        clippy::unused_self,
+        reason = "the slot names the polynomial by its type, as at HeaderInput::polynomial"
+    )]
+    pub(crate) fn read<C, R, H, I>(self, pcd: &Pcd<C, R, H>) -> ActionSetPoly
+    where
+        C: pasta::Cycle,
+        R: Rank,
+        H: Header<Fp>,
+        H::OnlinePolyCommit: Has<Self, I>,
+    {
+        let coeffs = pcd
+            .polynomials()
+            .into_iter()
+            .nth(<H::OnlinePolyCommit as Has<Self, I>>::INDEX)
+            .expect("Has::INDEX names one of the slots");
+        ActionSetPoly(Polynomial::from_coeffs(coeffs))
+    }
+}
+
+impl PolySlot<TachygramSetPoly> {
+    /// The tachygram set polynomial `pcd` carries at this slot.
+    #[expect(clippy::expect_used, reason = "Has::INDEX names one of the slots")]
+    #[expect(
+        clippy::unused_self,
+        reason = "the slot names the polynomial by its type, as at HeaderInput::polynomial"
+    )]
+    pub(crate) fn read<C, R, H, I>(self, pcd: &Pcd<C, R, H>) -> TachygramSetPoly
+    where
+        C: pasta::Cycle,
+        R: Rank,
+        H: Header<Fp>,
+        H::OnlinePolyCommit: Has<Self, I>,
+    {
+        let coeffs = pcd
+            .polynomials()
+            .into_iter()
+            .nth(<H::OnlinePolyCommit as Has<Self, I>>::INDEX)
+            .expect("Has::INDEX names one of the slots");
+        TachygramSetPoly(Polynomial::from_coeffs(coeffs))
+    }
+}
+
+impl Mul for ActionSetPoly {
+    type Output = Self;
+
+    /// Multiset sum: the product of two set polynomials.
+    ///
+    /// # Panics
+    ///
+    /// If the product exceeds the polynomial coefficient cap.
+    #[expect(
+        clippy::expect_used,
+        reason = "the FFT domain fits the product and expands onto itself"
+    )]
+    fn mul(self, rhs: Self) -> Self {
+        let [left, right] = [self.0, rhs.0].map(|poly| {
+            let mut coeffs: Vec<Fp> = poly.iter_coeffs().collect();
+            coeffs.truncate(
+                coeffs
+                    .iter()
+                    .rposition(|coeff| coeff != &Fp::ZERO)
+                    .map_or(0, |idx| idx + 1),
+            );
+            coeffs
+        });
+        if left.is_empty() || right.is_empty() {
+            return Self(Polynomial::new());
+        }
+
+        let result_len = left.len() + right.len() - 1;
+        let size = result_len.next_power_of_two();
+        let transform = Transform::new(
+            Domain::for_size(size)
+                .expect("the product fits the FFT domain")
+                .subgroup(),
+        );
+        let expansion = Expansion::new(transform, transform.domain(), None)
+            .expect("a subgroup expands onto itself");
+        let options = ExecutionOptions::default();
+        let mut coeffs = vec![Fp::ZERO; 2 * size];
+        let (product, factor) = Fp::as_slice_mut(&mut coeffs).split_at_mut(size);
+        expansion
+            .coefficients(
+                Fp::as_slice(&right),
+                factor,
+                options,
+                &SerialExecutor,
+                &mut [],
+            )
+            .expect("the factor fits the FFT domain");
+        expansion
+            .short_product(
+                Fp::as_slice(&left),
+                expansion.view(factor),
+                product,
+                options,
+                &SerialExecutor,
+                &mut [],
+            )
+            .expect("the product fits the FFT domain");
+        transform
+            .inverse(product, options, &SerialExecutor, &mut [])
+            .expect("the serial inverse needs no scratch");
+        coeffs.truncate(result_len);
+        Self(Polynomial::from_coeffs(coeffs))
+    }
+}
+
+impl Div for ActionSetPoly {
+    type Output = Self;
+
+    /// Multiset difference: the quotient of the dividend's set polynomial by
+    /// the divisor's, one occurrence removed per divisor occurrence. The
+    /// remainder is discarded: a divisor that does not divide yields a
+    /// polynomial whose proof does not verify.
+    ///
+    /// # Panics
+    ///
+    /// If the divisor is not monic; a set polynomial always is.
+    #[expect(clippy::expect_used, reason = "a set polynomial is monic")]
+    fn div(self, rhs: Self) -> Self {
+        let [mut coeffs, divisor] = [self.0, rhs.0].map(|poly| {
+            let mut coeffs: Vec<Fp> = poly.iter_coeffs().collect();
+            coeffs.truncate(
+                coeffs
+                    .iter()
+                    .rposition(|coeff| coeff != &Fp::ZERO)
+                    .map_or(0, |idx| idx + 1),
+            );
+            coeffs
+        });
+        let remainder_len =
+            divide_monic_in_place(Fp::as_slice_mut(&mut coeffs), Fp::as_slice(&divisor))
+                .expect("a set polynomial is monic");
+        Self(Polynomial::from_coeffs(coeffs.split_off(remainder_len)))
+    }
+}
+
+impl Mul for TachygramSetPoly {
+    type Output = Self;
+
+    /// Multiset sum: the product of two set polynomials.
+    ///
+    /// # Panics
+    ///
+    /// If the product exceeds the polynomial coefficient cap.
+    #[expect(
+        clippy::expect_used,
+        reason = "the FFT domain fits the product and expands onto itself"
+    )]
+    fn mul(self, rhs: Self) -> Self {
+        let [left, right] = [self.0, rhs.0].map(|poly| {
+            let mut coeffs: Vec<Fp> = poly.iter_coeffs().collect();
+            coeffs.truncate(
+                coeffs
+                    .iter()
+                    .rposition(|coeff| coeff != &Fp::ZERO)
+                    .map_or(0, |idx| idx + 1),
+            );
+            coeffs
+        });
+        if left.is_empty() || right.is_empty() {
+            return Self(Polynomial::new());
+        }
+
+        let result_len = left.len() + right.len() - 1;
+        let size = result_len.next_power_of_two();
+        let transform = Transform::new(
+            Domain::for_size(size)
+                .expect("the product fits the FFT domain")
+                .subgroup(),
+        );
+        let expansion = Expansion::new(transform, transform.domain(), None)
+            .expect("a subgroup expands onto itself");
+        let options = ExecutionOptions::default();
+        let mut coeffs = vec![Fp::ZERO; 2 * size];
+        let (product, factor) = Fp::as_slice_mut(&mut coeffs).split_at_mut(size);
+        expansion
+            .coefficients(
+                Fp::as_slice(&right),
+                factor,
+                options,
+                &SerialExecutor,
+                &mut [],
+            )
+            .expect("the factor fits the FFT domain");
+        expansion
+            .short_product(
+                Fp::as_slice(&left),
+                expansion.view(factor),
+                product,
+                options,
+                &SerialExecutor,
+                &mut [],
+            )
+            .expect("the product fits the FFT domain");
+        transform
+            .inverse(product, options, &SerialExecutor, &mut [])
+            .expect("the serial inverse needs no scratch");
+        coeffs.truncate(result_len);
+        Self(Polynomial::from_coeffs(coeffs))
+    }
+}
+
+impl Div for TachygramSetPoly {
+    type Output = Self;
+
+    /// Multiset difference: the quotient of the dividend's set polynomial by
+    /// the divisor's, one occurrence removed per divisor occurrence. The
+    /// remainder is discarded: a divisor that does not divide yields a
+    /// polynomial whose proof does not verify.
+    ///
+    /// # Panics
+    ///
+    /// If the divisor is not monic; a set polynomial always is.
+    #[expect(clippy::expect_used, reason = "a set polynomial is monic")]
+    fn div(self, rhs: Self) -> Self {
+        let [mut coeffs, divisor] = [self.0, rhs.0].map(|poly| {
+            let mut coeffs: Vec<Fp> = poly.iter_coeffs().collect();
+            coeffs.truncate(
+                coeffs
+                    .iter()
+                    .rposition(|coeff| coeff != &Fp::ZERO)
+                    .map_or(0, |idx| idx + 1),
+            );
+            coeffs
+        });
+        let remainder_len =
+            divide_monic_in_place(Fp::as_slice_mut(&mut coeffs), Fp::as_slice(&divisor))
+                .expect("a set polynomial is monic");
+        Self(Polynomial::from_coeffs(coeffs.split_off(remainder_len)))
     }
 }
 
