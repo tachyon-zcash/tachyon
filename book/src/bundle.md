@@ -190,10 +190,10 @@ For every nonzero state above, the state byte is followed by the same bundle bod
 | Section | Name | Format | Description |
 | --- | --- | --- | --- |
 | effecting | `valueBalanceTachyon` | i64 LE | net value of tachyon actions, with the max fee note counted as an output; range-checked and zero for no actions |
-| | `nActionsTachyon` | compactSize | number of tachyon actions |
+| | `nActionsTachyon` | compactSize | number of tachyon actions, at most 8191 |
 | | `vActionsTachyon` | 64 * nActionsTachyon | canonical `cv` (32 bytes), `rk` (32 bytes) |
 | | `cvFeeMaxTachyon` | 32 bytes | [max fee note](./fee.md) value commitment |
-| | `nMemoTachyon` | compactSize | memo length, `0` when absent |
+| | `nMemoTachyon` | compactSize | memo length, `0` when absent, at most $2^{25}$ bytes |
 | | `vMemoTachyon` | nMemoTachyon bytes | opaque recipient-directed payload |
 | signing | `vActionSigsTachyon` | 64 * nActionsTachyon | authorization per action over the tx sighash |
 | | `bindingSigTachyon` | 64 bytes | binding signature over the tx sighash |
@@ -203,7 +203,9 @@ For every nonzero state above, the state byte is followed by the same bundle bod
 
 A single `nActionsTachyon` frames all three action vectors; there are no additional vector counts. `cvFeeMaxTachyon` is effecting data and must be a canonical encoding of a non-identity point. The bundle contributes `valueBalanceTachyon + vFeeTachyon` to the transaction balance.
 
-`nActionsTachyon` is at most 8191, the most actions whose pairs fit one set polynomial beside the bundle's fee change. Parsing rejects a larger count.
+The action count limit leaves room in one set polynomial for every action's pair and the bundle's fee change.
+
+Readers grow their buffers as the memo and proof bytes arrive. They do not allocate the full payload buffer before reading it. Readers reject a payload that ends early. The reader checks each count before reading its items. It checks the combined action and adjunct limit after reading the trailer. These checks also apply to bundles read from the mempool.
 
 The prover writes each pair smaller tachygram first, so the order reveals neither member's role. The encoding accepts either order, and [`tachyon_auth_digest`](./transaction-identifiers.md) hashes each pair as written. Parsing rejects any repeated member among the action pairs and `cmChangeTachyon`, in either bundle state.
 
@@ -219,7 +221,7 @@ For `tachyonBundleState` values `0x01` and `0x03`, the bundle body is followed b
 | --- | --- | --- |
 | `anchorTachyon` | 32 bytes | pool state reference |
 | `cTachygrams` | 32 bytes | commitment to the tachygram union derived from covered bundles |
-| `nAdjunctsTachyon` | compactSize | aggregate only: number of other covered transactions, possibly zero |
+| `nAdjunctsTachyon` | compactSize | aggregate only: number of other covered transactions, at most 16382 and subject to the combined bound below |
 | `vAdjunctsTachyon` | 32 * nAdjunctsTachyon | aggregate only: txids of the other covered transactions, strictly ascending |
 | `proofTachyon` | fixed by the proof state | the [Ragu stamp proof](./proof-tree.md#stamp-construction) |
 

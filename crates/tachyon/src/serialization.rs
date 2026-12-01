@@ -4,6 +4,10 @@
 //! throughout Tachyon: Pallas base field (`Fp`), Pallas scalar field
 //! (`Fq`), and Pallas affine curve points (`EpAffine`).
 
+extern crate alloc;
+
+use alloc::vec::Vec;
+
 use corez::io::{self, Read, Write};
 use ragu::udon::{curve::Affine as _, field::Field as _};
 
@@ -33,6 +37,19 @@ pub(crate) fn write_compactsize<W: Write>(mut writer: W, value: u64) -> io::Resu
     let compact_size = CompactSize::from(value);
     compact_size.write(&mut writer)?;
     Ok(())
+}
+
+/// Read exactly `len` bytes, growing the buffer as payload bytes arrive.
+pub(crate) fn read_bytes<R: Read>(mut reader: R, len: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 64];
+    #[expect(clippy::indexing_slicing, reason = "take is clamped to chunk.len()")]
+    while bytes.len() < len {
+        let take = (len - bytes.len()).min(chunk.len());
+        reader.read_exact(&mut chunk[..take])?;
+        bytes.extend_from_slice(&chunk[..take]);
+    }
+    Ok(bytes)
 }
 
 /// Read a Pallas base field element (`Fp`) from 32 bytes.

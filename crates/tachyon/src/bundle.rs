@@ -67,6 +67,12 @@
 //! `nActionsTachyon` is at most 8191, the most actions whose tachygrams fit
 //! one set polynomial beside the bundle's fee change.
 //!
+//! Readers grow their buffers as the memo and proof bytes arrive. They do not
+//! allocate the full payload buffer before reading it. A truncated payload
+//! gives `UnexpectedEof`. The reader checks each count before reading its
+//! items. It checks the combined action and adjunct limit after reading the
+//! trailer. These checks also apply to bundles read from the mempool.
+//!
 //! The memo is effecting data, so it is covered by the transaction sighash
 //! rather than by `auth_digest`. Its length is public, and `nMemoTachyon == 0`
 //! reveals that no payload is present; the payload is variable-length because
@@ -981,22 +987,11 @@ impl<S: StampState> Bundle<S> {
             value::Commitment::from(point)
         };
 
-        // `n_memo` is attacker-controlled up to MAX_COMPACT_SIZE (2^25), so do
-        // not pre-allocate. The read is ASSUMED to hit invalid data or EOF
-        // before significant problems occur.
         let n_memo =
             usize::try_from(serialization::read_compactsize(&mut reader)?).map_err(|_err| {
                 io::Error::new(io::ErrorKind::InvalidData, "memo length exceeds usize")
             })?;
-
-        let mut memo: Vec<u8> = Vec::new();
-        let mut chunk = [0u8; 64];
-        #[expect(clippy::indexing_slicing, reason = "take is clamped to chunk.len()")]
-        while memo.len() < n_memo {
-            let take = (n_memo - memo.len()).min(chunk.len());
-            reader.read_exact(&mut chunk[..take])?;
-            memo.extend_from_slice(&chunk[..take]);
-        }
+        let memo = serialization::read_bytes(&mut reader, n_memo)?;
 
         let mut signatures = Vec::new();
         for _ in 0..n_actions {
