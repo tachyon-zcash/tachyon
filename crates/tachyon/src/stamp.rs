@@ -23,17 +23,23 @@ use core::error;
 
 use corez::io::{self, Read, Write};
 use derive_more::{Debug, Display, Error};
+use polynomials::AggregatorRank;
 use proof::{
-    App, output,
+    App, HEADER_SIZE, output,
     transaction::{
         ActionLift, ActionMerge, Actions, FeeFuse, FeeSeed, OutputAction, SpendAction, Transaction,
         TransactionLift, TransactionMerge, TransactionUnmerge,
     },
 };
 use ragu::{
-    Rank as _, WalletRank,
+    AcceleratedProver, Application, Rank, WalletRank,
+    circuits::polynomials,
     pasta::Pasta,
-    pcd::serialization,
+    pcd::{
+        ipa::IpaCycle,
+        profile::{Aggregator, Profiled},
+        serialization,
+    },
     udon::{curve::Affine as _, field::Field as _},
 };
 use rand_core::CryptoRng;
@@ -47,7 +53,7 @@ use crate::{
     entropy::ActionEntropy,
     fee,
     keys::{ProofAuthorizingKey, private},
-    pasta::{EpAffine, EqAffine, Fp},
+    pasta::{self, EpAffine, EqAffine, Fp},
     primitives::{ActionDigest, ActionSetCommit, Anchor, Tachygram, TachygramSetCommit},
     serialization::{read_compactsize, write_compactsize},
     stamp::proof::{delegation, pool, spend, spendable},
@@ -56,7 +62,7 @@ use crate::{
 
 mod stamp_sealed {
     pub trait Sealed {}
-    impl<P: super::Proof> Sealed for super::Stamp<P> {}
+    impl<P: super::Proof<Cycle = super::Pasta>> Sealed for super::Stamp<P> {}
     impl Sealed for () {}
 }
 
@@ -112,13 +118,29 @@ impl StampState for () {
 }
 
 mod sealed {
+    use super::{Aggregator, AggregatorRank, HEADER_SIZE, Pasta, Profiled};
+
     pub trait Sealed {}
     impl Sealed for super::Uncompressed {}
     impl Sealed for super::Compressed {}
+    impl Sealed for ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank> {}
+    impl Sealed for ragu::CompressedProof<Profiled<Pasta, Aggregator<HEADER_SIZE>>> {}
 }
 
-/// The Ragu proof a [`Stamp`] carries: [`Uncompressed`] or [`Compressed`].
+/// The Ragu proof a [`Stamp`] carries.
+///
+/// A wallet proves under the standard profile: [`Uncompressed`] while it
+/// works on a stamp, [`Compressed`] once it publishes one. An aggregator
+/// decompresses a publication into `ragu::Proof<Profiled<Pasta,
+/// Aggregator<HEADER_SIZE>>, AggregatorRank>` and compresses its result into
+/// `ragu::CompressedProof<Profiled<Pasta, Aggregator<HEADER_SIZE>>>`.
 pub trait Proof: sealed::Sealed {
+    /// The cycle whose application verifies this proof.
+    type Cycle: pasta::Cycle;
+
+    /// The rank of the application that verifies this proof.
+    type Rank: Rank;
+
     /// The exact proof-encoding length that [`Stamp::read`] takes and
     /// [`Stamp::write`] requires. Consensus fixes the proof state at every
     /// point, so the wire carries no length.
@@ -151,12 +173,19 @@ pub trait Proof: sealed::Sealed {
     fn verify<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
-        app: &App<'_>,
+        app: &Application<'_, Self::Cycle, Self::Rank, HEADER_SIZE, AcceleratedProver>,
         header: (ActionSetCommit, TachygramSetCommit, Anchor),
     ) -> Result<bool, ragu::Error>;
 }
 
-impl Proof for Uncompressed {
+impl<C, R: Rank> Proof for ragu::Proof<C, R>
+where
+    Self: sealed::Sealed,
+    C: pasta::Cycle<HostCurve = EqAffine, NestedCurve = EpAffine> + IpaCycle,
+{
+    type Cycle = C;
+    type Rank = R;
+
     fn encoded_len() -> usize {
         Self::encoded_len()
     }
@@ -172,7 +201,7 @@ impl Proof for Uncompressed {
     fn verify<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
-        app: &App<'_>,
+        app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
         header: (ActionSetCommit, TachygramSetCommit, Anchor),
     ) -> Result<bool, ragu::Error> {
         let bridge = bridge_hash(header.1.into()).into();
@@ -187,6 +216,9 @@ impl Proof for Uncompressed {
 }
 
 impl Proof for Compressed {
+    type Cycle = Pasta;
+    type Rank = WalletRank;
+
     fn encoded_len() -> usize {
         Self::encoded_len::<WalletRank>()
     }
@@ -205,16 +237,54 @@ impl Proof for Compressed {
         app: &App<'_>,
         header: (ActionSetCommit, TachygramSetCommit, Anchor),
     ) -> Result<bool, ragu::Error> {
-        let [action_slot, tachygram_slot] = self.online_commitments();
-        if action_slot != EqAffine::from(header.0) || tachygram_slot != EqAffine::from(header.1) {
-            return Ok(false);
-        }
-        let bridge = bridge_hash(header.1.into()).into();
-        app.verify_compressed(&self.clone().carry::<Transaction>((bridge, header.2)))
+        verified_transaction(app, self, header)
     }
 }
 
-impl<P: Proof> StampState for Stamp<P> {
+impl Proof for ragu::CompressedProof<Profiled<Pasta, Aggregator<HEADER_SIZE>>> {
+    type Cycle = Profiled<Pasta, Aggregator<HEADER_SIZE>>;
+    type Rank = AggregatorRank;
+
+    fn encoded_len() -> usize {
+        Self::encoded_len::<AggregatorRank>()
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>, serialization::Error<'static>> {
+        self.to_bytes()
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, serialization::Error<'_>> {
+        Self::from_bytes(bytes)
+    }
+
+    fn verify<RNG: CryptoRng>(
+        &self,
+        _rng: &mut RNG,
+        app: &Application<'_, Self::Cycle, AggregatorRank, HEADER_SIZE, AcceleratedProver>,
+        header: (ActionSetCommit, TachygramSetCommit, Anchor),
+    ) -> Result<bool, ragu::Error> {
+        verified_transaction(app, self, header)
+    }
+}
+
+/// Whether `proof` commits to both transaction sets and verifies under its
+/// application for the header the trailer determines.
+fn verified_transaction<C, R: Rank>(
+    app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
+    proof: &ragu::CompressedProof<C>,
+    (actions, tachygrams, anchor): (ActionSetCommit, TachygramSetCommit, Anchor),
+) -> Result<bool, ragu::Error>
+where
+    C: IpaCycle + pasta::Cycle<HostCurve = EqAffine, NestedCurve = EpAffine>,
+{
+    if proof.online_commitments() != [actions.into(), tachygrams.into()] {
+        return Ok(false);
+    }
+    let bridge = bridge_hash(tachygrams.into()).into();
+    app.verify_compressed(&proof.clone().carry::<Transaction>((bridge, anchor)))
+}
+
+impl<P: Proof<Cycle = Pasta>> StampState for Stamp<P> {
     fn stamp_digest(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
@@ -245,7 +315,7 @@ impl<P: Proof> StampState for Stamp<P> {
     }
 }
 
-impl<P: Proof> Stamp<P> {
+impl<P: Proof<Cycle = Pasta>> Stamp<P> {
     /// Read the stamp trailer from the consensus wire format.
     /// The adjunct list has a compactSize prefix. The proof has no prefix:
     /// consensus fixes the proof state, compressed or full, at every point, so
@@ -638,15 +708,17 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 
 /// A stamp carrying an anchor, a tachygram set commitment, and a proof.
 ///
-/// The PCD header `(tachygram_bridge, anchor)` is entirely not stored
-/// here. A verifier must reconstruct the header from public data and check the
-/// proof's output slots against the covered actions and
-/// [`Self::tachygram_set`].
+/// The stamp does not store the PCD header: the verifier reconstructs
+/// `(tachygram_bridge, anchor)` from the trailer and checks both output
+/// commitments against the claimed action digests and [`Self::tachygram_set`].
 ///
-/// In this crate, lifting, merging and unmerging take an [`Uncompressed`]
-/// proof. [`Self::compress`] produces a stamp with a [`Compressed`] proof for
-/// publication. A stamp with either proof type can be read, written and
-/// verified. The crate cannot decompress a proof.
+/// Wallets prove and lift [`Uncompressed`] proofs, then rerandomize one and
+/// publish it with [`Self::compress`] as a [`Compressed`] proof. An aggregator
+/// decompresses a publication with [`Stamp::decompress`] into a proof under
+/// the aggregator profile, merges and unmerges it, then rerandomizes and
+/// compresses it. Merging, unmerging, rerandomizing and compressing are the
+/// same operations under either profile. A stamp of any proof form verifies;
+/// only standard-profile stamps are read and written in a bundle.
 ///
 /// Verify every received stamp before extending it. Draw randomness for every
 /// proving call from an unpredictable source.
@@ -673,7 +745,7 @@ pub struct Stamp<P: Proof> {
     /// The historic pool state for which this stamp is valid.
     pub anchor: Anchor,
 
-    /// The commitment to the covered bundles' tachygram union.
+    /// The commitment to the covered bundles' tachygrams.
     pub tachygram_set: TachygramSetCommit,
 
     /// The txids of the other transactions whose bundles this stamp covers,
@@ -825,90 +897,6 @@ impl Stamp<Uncompressed> {
         ))
     }
 
-    /// Proves the merge of two stamps, returning the merged `(digests,
-    /// tachygrams, anchor, proof)`. The proof is not rerandomized.
-    ///
-    /// Both stamps must share the same anchor (use [`TransactionLift`] to align
-    /// first).
-    ///
-    /// Each side is `(digests, tachygrams, anchor, proof)`, where the digest
-    /// list reconstructs the `ActionCommit` multiset that `TransactionMerge`
-    /// verifies via Schwartz-Zippel. Digests are derived from public action
-    /// data by the caller and are never stored on the stamp; the merged
-    /// (concatenated) digest list is returned so a fold can carry it
-    /// forward without re-deriving.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ragu::Error`] if a proof-system step fails.
-    #[expect(
-        clippy::type_complexity,
-        reason = "the digests, tachygrams, anchor and proof of each stamp"
-    )]
-    fn prove_merge<RNG: CryptoRng>(
-        rng: &mut RNG,
-        app: &App<'_>,
-        (left_digests, left_tachygrams, left_anchor, left_proof): (
-            BTreeSet<ActionDigest>,
-            BTreeSet<Tachygram>,
-            Anchor,
-            Box<Uncompressed>,
-        ),
-        (right_digests, right_tachygrams, right_anchor, right_proof): (
-            BTreeSet<ActionDigest>,
-            BTreeSet<Tachygram>,
-            Anchor,
-            Box<Uncompressed>,
-        ),
-    ) -> Result<
-        (
-            BTreeSet<ActionDigest>,
-            BTreeSet<Tachygram>,
-            Anchor,
-            Box<Uncompressed>,
-        ),
-        ragu::Error,
-    > {
-        let left_tg_poly = left_tachygrams
-            .iter()
-            .copied()
-            .collect::<TachygramSetPoly>();
-
-        let right_tg_poly = right_tachygrams
-            .iter()
-            .copied()
-            .collect::<TachygramSetPoly>();
-
-        let left_bridge = bridge_hash(left_tg_poly.commit().into()).into();
-        let right_bridge = bridge_hash(right_tg_poly.commit().into()).into();
-        let left_pcd = left_proof.carry::<Transaction>((left_bridge, left_anchor));
-        let right_pcd = right_proof.carry::<Transaction>((right_bridge, right_anchor));
-
-        let merged_digests: BTreeSet<ActionDigest> =
-            left_digests.union(&right_digests).copied().collect();
-        let tachygrams: BTreeSet<Tachygram> =
-            left_tachygrams.union(&right_tachygrams).copied().collect();
-
-        let (pcd, ()) = app.fuse(
-            rng,
-            TransactionMerge,
-            witness::transaction_merge(
-                (*left_pcd.data(), *right_pcd.data()),
-                ActionSetPoly::from_iter(merged_digests.clone()),
-                TachygramSetPoly::from_iter(tachygrams.clone()),
-            ),
-            left_pcd,
-            right_pcd,
-        )?;
-
-        Ok((
-            merged_digests,
-            tachygrams,
-            pcd.data().1,
-            Box::new(pcd.proof().clone()),
-        ))
-    }
-
     /// Advances the stamp's anchor along `spans`. The first span must contain
     /// the stamp's anchor, and each later span must contain the previous span's
     /// `anchor_end`.
@@ -988,22 +976,53 @@ impl Stamp<Uncompressed> {
 
         self.prove_lift(rng, app, action_digests, spans)
     }
+}
 
-    /// Merges two stamps into one covering stamp, without rerandomizing it.
-    /// Successful construction does not guarantee that the merged stamp
-    /// verifies.
+impl<C, R: Rank> Stamp<ragu::Proof<C, R>>
+where
+    C: pasta::Cycle<HostCurve = EqAffine, NestedCurve = EpAffine> + IpaCycle,
+    ragu::Proof<C, R>: Proof,
+    ragu::CompressedProof<C>: Proof,
+{
+    /// The stamp's proof with its `Transaction` header: the bridge hash of
+    /// [`Self::tachygram_set`] and [`Self::anchor`].
+    fn transaction(self) -> (ragu::Pcd<C, R, Transaction>, BTreeSet<[u8; 32]>) {
+        let bridge = bridge_hash(self.tachygram_set.into()).into();
+        (
+            self.proof.carry::<Transaction>((bridge, self.anchor)),
+            self.adjuncts,
+        )
+    }
+
+    /// The stamp a transaction proof makes, with its anchor and tachygram set
+    /// read from the proof.
+    fn from_transaction(pcd: ragu::Pcd<C, R, Transaction>, adjuncts: BTreeSet<[u8; 32]>) -> Self {
+        let [_, tachygrams] = pcd.commitments();
+        let (proof, (_, anchor)) = pcd.into_parts();
+        Self {
+            anchor,
+            tachygram_set: TachygramSetCommit::from(tachygrams),
+            adjuncts,
+            proof: Box::new(proof),
+        }
+    }
+
+    /// Merges `right` into this stamp, without rerandomizing it.
     ///
-    /// Each side supplies borrowed action and fee maps, from which the action
-    /// digests and tachygrams for the merge proof are derived.
+    /// The merged stamp covers both stamps' action digests and tachygrams, as
+    /// multisets: a root both cover appears twice. It lists both stamps'
+    /// adjuncts and `right_txid`, the txid of the one transaction `right`
+    /// covers without listing, which the caller takes from that transaction's
+    /// plan or from the published transaction.
     ///
-    /// The merged stamp lists both stamps' adjuncts and `right_txid`, the txid
-    /// of the one transaction the right stamp covers without listing, which
-    /// the caller takes from that transaction's plan or from the published
-    /// transaction.
-    ///
-    /// This method cannot check `right_txid`. A wrong txid yields an aggregate
-    /// that consensus rejects, because its list omits a transaction it covers
-    /// and can name one it does not.
+    /// The caller ensures both stamps are at the same anchor and share no
+    /// tachygram, and that `right_txid` is right. This method checks none of
+    /// these. Stamps at different anchors violate the step's anchor equation,
+    /// so the merged stamp does not verify. Stamps that share a tachygram merge
+    /// into a stamp that verifies against the repeated root but that coverage
+    /// verification rejects. A wrong txid yields an aggregate that consensus
+    /// rejects, because its list omits a transaction it covers and can name one
+    /// it does not.
     ///
     /// A quotient that has no transaction it covers without listing is not a
     /// valid right stamp; see [`Self::unmerge`].
@@ -1014,89 +1033,45 @@ impl Stamp<Uncompressed> {
     ///
     /// # Panics
     ///
-    /// Panics when digesting a hand-built map holding an identity `cv` or `rk`.
-    #[expect(
-        clippy::type_complexity,
-        reason = "the stamp, txid and covered bundles of the absorbed side"
-    )]
+    /// Panics if the merged action digests or tachygrams do not fit one set
+    /// polynomial.
     pub fn merge<RNG: CryptoRng>(
         self,
         rng: &mut RNG,
-        app: &App<'_>,
-        (left_desc, left_fees): (
-            &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
-            &BTreeMap<fee::Descriptor, Tachygram>,
-        ),
-        (right_stamp, right_txid, right_desc, right_fees): (
-            Self,
-            [u8; 32],
-            &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
-            &BTreeMap<fee::Descriptor, Tachygram>,
-        ),
+        app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
+        right: Self,
+        right_txid: [u8; 32],
     ) -> Result<Self, ragu::Error> {
-        let mut left_digests = BTreeSet::new();
-        let mut left_tachygrams = BTreeSet::new();
-        for (descriptor, &pair) in left_desc {
-            left_tachygrams.extend(<[Tachygram; 2]>::from(pair));
-            left_digests.insert(descriptor.digest(pair));
-        }
-        for (descriptor, &change) in left_fees {
-            left_tachygrams.insert(change);
-            left_digests.insert(descriptor.digest(change));
-        }
+        let (left_pcd, mut adjuncts) = self.transaction();
+        let (right_pcd, right_adjuncts) = right.transaction();
+        let actions = ActionSetPoly::SLOT.read(&left_pcd) * ActionSetPoly::SLOT.read(&right_pcd);
+        let tachygrams =
+            TachygramSetPoly::SLOT.read(&left_pcd) * TachygramSetPoly::SLOT.read(&right_pcd);
 
-        let mut right_digests = BTreeSet::new();
-        let mut right_tachygrams = BTreeSet::new();
-        for (descriptor, &pair) in right_desc {
-            right_tachygrams.extend(<[Tachygram; 2]>::from(pair));
-            right_digests.insert(descriptor.digest(pair));
-        }
-        for (descriptor, &change) in right_fees {
-            right_tachygrams.insert(change);
-            right_digests.insert(descriptor.digest(change));
-        }
-
-        let (_, tachygrams, anchor, merged_proof) = Self::prove_merge(
+        let (pcd, ()) = app.fuse(
             rng,
-            app,
-            (left_digests, left_tachygrams, self.anchor, self.proof),
-            (
-                right_digests,
-                right_tachygrams,
-                right_stamp.anchor,
-                right_stamp.proof,
-            ),
+            TransactionMerge,
+            witness::transaction_merge((*left_pcd.data(), *right_pcd.data()), actions, tachygrams),
+            left_pcd,
+            right_pcd,
         )?;
 
-        let tachygram_set = tachygrams
-            .iter()
-            .copied()
-            .collect::<TachygramSetPoly>()
-            .commit();
-        let mut adjuncts = self.adjuncts;
-        adjuncts.extend(right_stamp.adjuncts);
+        adjuncts.extend(right_adjuncts);
         adjuncts.insert(right_txid);
-
-        Ok(Self {
-            anchor,
-            tachygram_set,
-            adjuncts,
-            proof: merged_proof,
-        })
+        Ok(Self::from_transaction(pcd, adjuncts))
     }
 
-    /// Divides this stamp by a divisor stamp at the same anchor, removing the
-    /// divisor's covered actions, fees and tachygrams. The quotient is not
-    /// rerandomized.
+    /// Divides this stamp by `divisor`, without rerandomizing the quotient.
     ///
-    /// Each side supplies borrowed action and fee maps. The quotient's action
-    /// digests and tachygrams are the dividend's less the divisor's. A divisor
-    /// that does not divide this stamp can produce a proof that fails
-    /// verification, even when construction succeeds.
+    /// The quotient covers this stamp's action digests and tachygrams less the
+    /// divisor's, one occurrence per divisor occurrence. It lists this stamp's
+    /// adjuncts less the divisor's adjuncts and `divisor_txid`, the txid of
+    /// the one transaction the divisor covers without listing. A divisor this
+    /// stamp does not list is not rejected.
     ///
-    /// The quotient lists this stamp's adjuncts less the divisor's adjuncts and
-    /// `divisor_txid`, the txid of the one transaction the divisor covers
-    /// without listing. A divisor this stamp does not list is not rejected.
+    /// The caller ensures the divisor is at the same anchor. This method does
+    /// not check it; a divisor at another anchor violates the step's anchor
+    /// equation, so the quotient does not verify.
     ///
     /// A quotient whose divisor removed the bundle that carried the dividend
     /// covers only the transactions it lists. It has no transaction it covers
@@ -1111,108 +1086,53 @@ impl Stamp<Uncompressed> {
     ///
     /// # Panics
     ///
-    /// Panics when digesting a hand-built map holding an identity `cv` or `rk`.
-    #[expect(
-        clippy::type_complexity,
-        reason = "the stamp, txid and covered bundles of the divisor"
-    )]
+    /// Panics if the divisor's set polynomials are not monic; a verified
+    /// stamp's always are.
     pub fn unmerge<RNG: CryptoRng>(
         self,
         rng: &mut RNG,
-        app: &App<'_>,
-        (descriptors, fees): (
-            &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
-            &BTreeMap<fee::Descriptor, Tachygram>,
-        ),
-        (divisor_stamp, divisor_txid, divisor_desc, divisor_fees): (
-            Self,
-            [u8; 32],
-            &BTreeMap<action::Descriptor, (Tachygram, Tachygram)>,
-            &BTreeMap<fee::Descriptor, Tachygram>,
-        ),
+        app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
+        divisor: Self,
+        divisor_txid: [u8; 32],
     ) -> Result<Self, ragu::Error> {
-        let mut digests = BTreeSet::new();
-        let mut tachygrams_all = BTreeSet::new();
-        for (descriptor, &pair) in descriptors {
-            tachygrams_all.extend(<[Tachygram; 2]>::from(pair));
-            digests.insert(descriptor.digest(pair));
-        }
-        for (descriptor, &change) in fees {
-            tachygrams_all.insert(change);
-            digests.insert(descriptor.digest(change));
-        }
-
-        let mut divisor_digests = BTreeSet::new();
-        let mut divisor_tachygrams = BTreeSet::new();
-        for (descriptor, &pair) in divisor_desc {
-            divisor_tachygrams.extend(<[Tachygram; 2]>::from(pair));
-            divisor_digests.insert(descriptor.digest(pair));
-        }
-        for (descriptor, &change) in divisor_fees {
-            divisor_tachygrams.insert(change);
-            divisor_digests.insert(descriptor.digest(change));
-        }
-
-        let quotient_action_set = digests
-            .difference(&divisor_digests)
-            .copied()
-            .collect::<ActionSetPoly>();
-
-        let dividend_tachygram_set = tachygrams_all.iter().copied().collect::<TachygramSetPoly>();
-        let quotient_tachygram_set = tachygrams_all
-            .difference(&divisor_tachygrams)
-            .copied()
-            .collect::<TachygramSetPoly>();
-        let tachygram_set = quotient_tachygram_set.commit();
-        let divisor_tachygram_set = divisor_tachygrams
-            .iter()
-            .copied()
-            .collect::<TachygramSetPoly>();
-
-        let dividend_bridge = bridge_hash(dividend_tachygram_set.commit().into()).into();
-        let divisor_bridge = bridge_hash(divisor_tachygram_set.commit().into()).into();
-        let dividend_pcd = self
-            .proof
-            .carry::<Transaction>((dividend_bridge, self.anchor));
-        let divisor_pcd = divisor_stamp
-            .proof
-            .carry::<Transaction>((divisor_bridge, divisor_stamp.anchor));
+        let (dividend_pcd, adjuncts) = self.transaction();
+        let (divisor_pcd, divisor_adjuncts) = divisor.transaction();
+        let actions =
+            ActionSetPoly::SLOT.read(&dividend_pcd) / ActionSetPoly::SLOT.read(&divisor_pcd);
+        let tachygrams =
+            TachygramSetPoly::SLOT.read(&dividend_pcd) / TachygramSetPoly::SLOT.read(&divisor_pcd);
 
         let (pcd, ()) = app.fuse(
             rng,
             TransactionUnmerge,
             witness::transaction_unmerge(
                 (*dividend_pcd.data(), *divisor_pcd.data()),
-                quotient_action_set,
-                quotient_tachygram_set,
+                actions,
+                tachygrams,
             ),
             dividend_pcd,
             divisor_pcd,
         )?;
 
-        let (proof, (_, anchor)) = pcd.into_parts();
-
-        Ok(Self {
-            anchor,
-            tachygram_set,
-            adjuncts: self
-                .adjuncts
-                .difference(&divisor_stamp.adjuncts)
+        Ok(Self::from_transaction(
+            pcd,
+            adjuncts
+                .difference(&divisor_adjuncts)
                 .copied()
                 .filter(|txid| *txid != divisor_txid)
                 .collect(),
-            proof: Box::new(proof),
-        })
+        ))
     }
 
     /// Rerandomizes the stamp's full proof with fresh randomness.
     ///
     /// Afterwards the proof no longer shows the headers of the proofs its last
     /// step consumed; Ragu intends, without a proof, that it can no longer be
-    /// matched to them. The stamp's own header and its action and tachygram set
-    /// polynomials stay visible: rerandomizing does not hide them. Call this
-    /// before compressing a stamp for publication or handing a full proof to
-    /// someone else.
+    /// matched to them. Ragu claims this for standard-profile proofs, not for
+    /// aggregator proofs. The stamp's own header and its action and tachygram
+    /// set polynomials stay visible: rerandomizing does not hide them. For a
+    /// standard-profile stamp, call this before compressing it for publication
+    /// or handing its full proof to someone else.
     ///
     /// # Errors
     ///
@@ -1220,24 +1140,21 @@ impl Stamp<Uncompressed> {
     pub fn rerandomize<RNG: CryptoRng>(
         self,
         rng: &mut RNG,
-        app: &App<'_>,
+        app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
     ) -> Result<Self, ragu::Error> {
-        let bridge = bridge_hash(self.tachygram_set.into()).into();
-        let pcd = self.proof.carry::<Transaction>((bridge, self.anchor));
-        let (proof, _) = app.rerandomize(pcd, rng)?.into_parts();
-        Ok(Self {
-            proof: Box::new(proof),
-            ..self
-        })
+        let (pcd, adjuncts) = self.transaction();
+        Ok(Self::from_transaction(app.rerandomize(pcd, rng)?, adjuncts))
     }
 
     /// Compresses the stamp's proof for publication, without rerandomizing it.
     ///
-    /// Rerandomize first with [`Self::rerandomize`]. A proof compressed without
-    /// it still verifies, but it reveals which step produced it (for example a
-    /// merge or a lift) and carries challenges that link it to the proofs that
-    /// step consumed, such as a stamp the reader saw before it was merged or
-    /// lifted.
+    /// For a standard-profile stamp, rerandomize first with
+    /// [`Self::rerandomize`]; this method does not check that the caller did.
+    /// A standard-profile proof compressed without it still verifies, but it
+    /// reveals which step produced it (for example a merge or a lift) and
+    /// carries challenges that link it to the proofs that step consumed, such
+    /// as a stamp the reader saw before it was merged or lifted. Ragu's
+    /// rerandomization hides its input only under the standard profile.
     ///
     /// The proof carries this stamp's own header: the bridge hash of
     /// [`Self::tachygram_set`], and [`Self::anchor`]. Compression does not
@@ -1250,16 +1167,70 @@ impl Stamp<Uncompressed> {
     pub fn compress<RNG: CryptoRng>(
         self,
         rng: &mut RNG,
-        app: &App<'_>,
-    ) -> Result<Stamp<Compressed>, ragu::Error> {
-        let bridge = bridge_hash(self.tachygram_set.into()).into();
-        let pcd = self.proof.carry::<Transaction>((bridge, self.anchor));
+        app: &Application<'_, C, R, HEADER_SIZE, AcceleratedProver>,
+    ) -> Result<Stamp<ragu::CompressedProof<C>>, ragu::Error> {
+        let (anchor, tachygram_set) = (self.anchor, self.tachygram_set);
+        let (pcd, adjuncts) = self.transaction();
         let (compressed, _) = app.compress(&pcd, rng)?.into_parts();
+        Ok(Stamp {
+            anchor,
+            tachygram_set,
+            adjuncts,
+            proof: Box::new(compressed),
+        })
+    }
+}
+
+impl Stamp<Compressed> {
+    /// Decompresses a wallet publication into a proof under the aggregator
+    /// profile, keeping the stamp's anchor, tachygram set and adjuncts.
+    ///
+    /// `actions` and `tachygrams` are the set polynomials of the covered action
+    /// digests and tachygrams. Ragu verifies the publication's proof while
+    /// decompressing it, and rejects polynomials that do not match the proof's
+    /// commitments. This checks nothing else: a caller that needs signatures
+    /// or coverage checks them first, with
+    /// [`Bundle::verify_signatures`](crate::Bundle::verify_signatures) and
+    /// [`Bundle::verify_covered`](crate::Bundle::verify_covered).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ragu::Error`] if the proof does not verify, the polynomials do
+    /// not match it, or decompression fails.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the aggregator cycle and application, spelled whole"
+    )]
+    pub fn decompress<RNG: CryptoRng>(
+        self,
+        rng: &mut RNG,
+        app: &Application<
+            '_,
+            Profiled<Pasta, Aggregator<HEADER_SIZE>>,
+            AggregatorRank,
+            HEADER_SIZE,
+            AcceleratedProver,
+        >,
+        actions: &ActionSetPoly,
+        tachygrams: &TachygramSetPoly,
+    ) -> Result<
+        Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+        ragu::Error,
+    > {
+        let bridge = bridge_hash(self.tachygram_set.into()).into();
+        let frame = self.proof.carry::<Transaction>((bridge, self.anchor));
+        let (proof, _) = app
+            .decompress_with_polynomials(
+                rng,
+                &frame,
+                [actions.as_ref(), tachygrams.as_ref()].map(|poly| poly.iter_coeffs().collect()),
+            )?
+            .into_parts();
         Ok(Stamp {
             anchor: self.anchor,
             tachygram_set: self.tachygram_set,
             adjuncts: self.adjuncts,
-            proof: Box::new(compressed),
+            proof: Box::new(proof),
         })
     }
 }
@@ -1287,7 +1258,7 @@ impl<P: Proof> Stamp<P> {
     pub fn verify_proof<RNG: CryptoRng>(
         &self,
         rng: &mut RNG,
-        app: &App<'_>,
+        app: &Application<'_, P::Cycle, P::Rank, HEADER_SIZE, AcceleratedProver>,
         action_digests: impl IntoIterator<Item = ActionDigest>,
     ) -> Result<bool, ragu::Error> {
         let action_set = ActionSetPoly::from_iter(action_digests);

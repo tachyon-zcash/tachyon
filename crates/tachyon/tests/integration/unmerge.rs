@@ -1,9 +1,6 @@
 extern crate alloc;
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec,
-};
+use alloc::{collections::BTreeSet, vec};
 use core::assert_matches;
 
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -34,57 +31,10 @@ fn unmerge_removes_a_divisor_across_merge_boundaries() {
     let (_, alice) = alice(app);
     let (_, bob) = bob(app);
     let [(_, carol), _, _] = outputs_with_fees(app);
-    let [alice_pairs, bob_pairs, carol_pairs]: [BTreeMap<_, _>; 3] =
-        [&alice, &bob, &carol].map(|bundle| {
-            bundle
-                .actions
-                .iter()
-                .map(|action| (action.descriptor, action.tachygrams))
-                .collect()
-        });
-    let [alice_fees, bob_fees, carol_fees] =
-        [&alice, &bob, &carol].map(|bundle| BTreeMap::from([(bundle.fee, bundle.fee_auth)]));
-    let pair_union = alice_pairs
-        .iter()
-        .chain(&bob_pairs)
-        .map(|(&desc, &pair)| (desc, pair))
-        .collect();
-    let fee_union = alice_fees
-        .iter()
-        .chain(&bob_fees)
-        .map(|(&desc, &change)| (desc, change))
-        .collect();
-    let all_pairs = alice_pairs
-        .iter()
-        .chain(&bob_pairs)
-        .chain(&carol_pairs)
-        .map(|(&desc, &pair)| (desc, pair))
-        .collect();
-    let all_fees = alice_fees
-        .iter()
-        .chain(&bob_fees)
-        .chain(&carol_fees)
-        .map(|(&desc, &change)| (desc, change))
-        .collect();
-    let divisor_pairs = bob_pairs
-        .iter()
-        .chain(&carol_pairs)
-        .map(|(&desc, &pair)| (desc, pair))
-        .collect();
-    let divisor_fees = bob_fees
-        .iter()
-        .chain(&carol_fees)
-        .map(|(&desc, &change)| (desc, change))
-        .collect();
     let (bob_txid, carol_txid) = (mock_txid(&bob), mock_txid(&carol));
     let all_three = merged(app, &alice, &bob)
         .stamp
-        .merge(
-            rng,
-            app,
-            (&pair_union, &fee_union),
-            (carol.stamp.clone(), carol_txid, &carol_pairs, &carol_fees),
-        )
+        .merge(rng, app, carol.stamp.clone(), carol_txid)
         .unwrap();
     assert_eq!(all_three.adjuncts, BTreeSet::from([bob_txid, carol_txid]));
 
@@ -94,34 +44,17 @@ fn unmerge_removes_a_divisor_across_merge_boundaries() {
         Stamp::<stamp::Uncompressed>::read(&*bytes).unwrap()
     };
     assert_eq!(decoded_aggregate.adjuncts, all_three.adjuncts);
-    for (divisor, divisor_covered, adjuncts) in [
+    for (divisor, adjuncts) in [
+        (bob.stamp.clone(), vec![carol.clone()]),
         (
-            bob.stamp.clone(),
-            (&bob_pairs, &bob_fees),
-            vec![carol.clone()],
-        ),
-        (
-            bob.stamp
-                .merge(
-                    rng,
-                    app,
-                    (&bob_pairs, &bob_fees),
-                    (carol.stamp, carol_txid, &carol_pairs, &carol_fees),
-                )
-                .unwrap(),
-            (&divisor_pairs, &divisor_fees),
+            bob.stamp.merge(rng, app, carol.stamp, carol_txid).unwrap(),
             vec![],
         ),
     ] {
         let mut unmerged = alice.clone();
         unmerged.stamp = decoded_aggregate
             .clone()
-            .unmerge(
-                rng,
-                app,
-                (&all_pairs, &all_fees),
-                (divisor, bob_txid, divisor_covered.0, divisor_covered.1),
-            )
+            .unmerge(rng, app, divisor, bob_txid)
             .unwrap();
         let stripped: Vec<_> = adjuncts.into_iter().map(bundle::Bundle::strip).collect();
         assert_eq!(
@@ -144,61 +77,19 @@ fn unmerge_hostless_quotient_fails_coverage_on_its_host() {
     let app = &application();
     let rng = &mut StdRng::seed_from_u64(0);
     let [(_, alice), (_, bob), (_, mut carol)] = outputs_with_fees(app);
-    let [alice_pairs, bob_pairs, carol_pairs]: [BTreeMap<_, _>; 3] =
-        [&alice, &bob, &carol].map(|bundle| {
-            bundle
-                .actions
-                .iter()
-                .map(|action| (action.descriptor, action.tachygrams))
-                .collect()
-        });
-    let [alice_fees, bob_fees, carol_fees] =
-        [&alice, &bob, &carol].map(|bundle| BTreeMap::from([(bundle.fee, bundle.fee_auth)]));
-    let pair_union = alice_pairs
-        .iter()
-        .chain(&bob_pairs)
-        .map(|(&desc, &pair)| (desc, pair))
-        .collect();
-    let fee_union = alice_fees
-        .iter()
-        .chain(&bob_fees)
-        .map(|(&desc, &change)| (desc, change))
-        .collect();
-    let all_pairs = alice_pairs
-        .iter()
-        .chain(&bob_pairs)
-        .chain(&carol_pairs)
-        .map(|(&desc, &pair)| (desc, pair))
-        .collect();
-    let all_fees = alice_fees
-        .iter()
-        .chain(&bob_fees)
-        .chain(&carol_fees)
-        .map(|(&desc, &change)| (desc, change))
-        .collect();
     let (alice_txid, bob_txid) = (mock_txid(&alice), mock_txid(&bob));
 
     let on_alice = alice
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (&alice_pairs, &alice_fees),
-            (bob.stamp.clone(), bob_txid, &bob_pairs, &bob_fees),
-        )
+        .merge(rng, app, bob.stamp.clone(), bob_txid)
         .unwrap();
     assert_eq!(on_alice.adjuncts, BTreeSet::from([bob_txid]));
 
     let mut kept = alice.clone();
     kept.stamp = on_alice
         .clone()
-        .unmerge(
-            rng,
-            app,
-            (&pair_union, &fee_union),
-            (bob.stamp.clone(), bob_txid, &bob_pairs, &bob_fees),
-        )
+        .unmerge(rng, app, bob.stamp.clone(), bob_txid)
         .unwrap();
     assert!(kept.is_autonome());
     kept.verify(rng, app, &mock_sighash(kept.commitment()), &[])
@@ -207,12 +98,7 @@ fn unmerge_hostless_quotient_fails_coverage_on_its_host() {
     let mut hostless = alice.clone();
     hostless.stamp = on_alice
         .clone()
-        .unmerge(
-            rng,
-            app,
-            (&pair_union, &fee_union),
-            (alice.stamp.clone(), alice_txid, &alice_pairs, &alice_fees),
-        )
+        .unmerge(rng, app, alice.stamp.clone(), alice_txid)
         .unwrap();
     assert_eq!(hostless.stamp.adjuncts, BTreeSet::from([bob_txid]));
     assert_matches!(
@@ -226,22 +112,10 @@ fn unmerge_hostless_quotient_fails_coverage_on_its_host() {
     let rehosted = carol
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (&carol_pairs, &carol_fees),
-            (on_alice, alice_txid, &pair_union, &fee_union),
-        )
+        .merge(rng, app, on_alice, alice_txid)
         .unwrap();
     assert_eq!(rehosted.adjuncts, BTreeSet::from([alice_txid, bob_txid]));
-    carol.stamp = rehosted
-        .unmerge(
-            rng,
-            app,
-            (&all_pairs, &all_fees),
-            (alice.stamp, alice_txid, &alice_pairs, &alice_fees),
-        )
-        .unwrap();
+    carol.stamp = rehosted.unmerge(rng, app, alice.stamp, alice_txid).unwrap();
     assert_eq!(carol.fee.v_fee, carol_fee);
     assert_eq!(carol.stamp.adjuncts, BTreeSet::from([bob_txid]));
     let stripped_bob = bob.strip();
@@ -266,29 +140,10 @@ fn unmerge_by_a_lifted_divisor() {
     let lifted_divisor = lifted_bundle.stamp.clone();
     let earlier_txid = mock_txid(&earlier);
     let dividend = merged(app, &later, &lifted_bundle).stamp;
-    let [early_desc, late_desc]: [BTreeMap<_, _>; 2] = [&earlier, &later].map(|bundle| {
-        bundle
-            .actions
-            .iter()
-            .map(|action| (action.descriptor, action.tachygrams))
-            .collect()
-    });
-    let early_fees = BTreeMap::from([(earlier.fee, earlier.fee_auth)]);
-    let all_desc = late_desc
-        .iter()
-        .chain(&early_desc)
-        .map(|(&desc, &pair)| (desc, pair))
-        .collect();
-    let all_fees = BTreeMap::from([(later.fee, later.fee_auth), (earlier.fee, earlier.fee_auth)]);
 
     let unaligned = dividend
         .clone()
-        .unmerge(
-            rng,
-            app,
-            (&all_desc, &all_fees),
-            (earlier.stamp, earlier_txid, &early_desc, &early_fees),
-        )
+        .unmerge(rng, app, earlier.stamp, earlier_txid)
         .unwrap();
     assert!(
         !unaligned
@@ -297,12 +152,7 @@ fn unmerge_by_a_lifted_divisor() {
     );
 
     later.stamp = dividend
-        .unmerge(
-            rng,
-            app,
-            (&all_desc, &all_fees),
-            (lifted_divisor, earlier_txid, &early_desc, &early_fees),
-        )
+        .unmerge(rng, app, lifted_divisor, earlier_txid)
         .unwrap();
     later
         .verify(rng, app, &mock_sighash(later.commitment()), &[])
@@ -314,22 +164,11 @@ fn unmerge_by_itself_leaves_no_leaves() {
     let app = &application();
     let rng = &mut StdRng::seed_from_u64(0);
     let (_, mut alice) = alice(app);
-    let desc = alice
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees = BTreeMap::from([(alice.fee, alice.fee_auth)]);
 
     let quotient = alice
         .stamp
         .clone()
-        .unmerge(
-            rng,
-            app,
-            (&desc, &fees),
-            (alice.stamp.clone(), mock_txid(&alice), &desc, &fees),
-        )
+        .unmerge(rng, app, alice.stamp.clone(), mock_txid(&alice))
         .unwrap();
     assert!(quotient.verify_proof(rng, app, []).unwrap());
     assert!(quotient.adjuncts.is_empty());
@@ -379,30 +218,10 @@ fn unmerge_splitting_a_bundle() {
         .unwrap();
     let kept_digest = whole.verify_covered(&[]).unwrap().0[kept_index];
 
-    let part_desc = alice
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let part_fees = BTreeMap::from([(whole.fee, whole.fee_auth)]);
-    let whole_desc = whole
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let whole_fees = BTreeMap::from([(whole.fee, whole.fee_auth)]);
-    let part_txid = mock_txid(&alice);
-    let part = alice.stamp;
-
     let quotient = whole
         .stamp
         .clone()
-        .unmerge(
-            rng,
-            app,
-            (&whole_desc, &whole_fees),
-            (part, part_txid, &part_desc, &part_fees),
-        )
+        .unmerge(rng, app, alice.stamp.clone(), mock_txid(&alice))
         .unwrap();
     assert!(quotient.verify_proof(rng, app, [kept_digest]).unwrap());
     assert!(quotient.adjuncts.is_empty());
@@ -452,60 +271,13 @@ fn unmerge_rejects_a_reproven_note_as_divisor() {
     let dividend = original
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (
-                &original
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(original.fee, original.fee_auth)]),
-            ),
-            (
-                other.stamp.clone(),
-                mock_txid(&other),
-                &other
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(other.fee, other.fee_auth)]),
-            ),
-        )
+        .merge(rng, app, other.stamp.clone(), mock_txid(&other))
         .unwrap();
-    let divisor_txid = mock_txid(&reproven);
-    let divisor_desc = reproven
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let divisor_fees = BTreeMap::from([(reproven.fee, reproven.fee_auth)]);
     let (original_digests, _) = original.verify_covered(&[]).unwrap();
     let (_, original_action_digests) = original_digests.split_last().unwrap();
     let (other_digests, _) = other.verify_covered(&[]).unwrap();
     let quotient = dividend
-        .unmerge(
-            rng,
-            app,
-            (
-                &[&original, &other]
-                    .into_iter()
-                    .flat_map(|bundle| {
-                        bundle
-                            .actions
-                            .iter()
-                            .map(|action| (action.descriptor, action.tachygrams))
-                    })
-                    .collect(),
-                &BTreeMap::from([
-                    (original.fee, original.fee_auth),
-                    (other.fee, other.fee_auth),
-                ]),
-            ),
-            (reproven.stamp, divisor_txid, &divisor_desc, &divisor_fees),
-        )
+        .unmerge(rng, app, reproven.stamp.clone(), mock_txid(&reproven))
         .unwrap();
     assert!(
         !quotient

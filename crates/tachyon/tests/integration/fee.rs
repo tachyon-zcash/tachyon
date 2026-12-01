@@ -362,28 +362,7 @@ fn verify_rejects_a_fee_descriptor_shared_by_two_covered_bundles() {
     aggregate.stamp = aggregate
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (
-                &aggregate
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(aggregate.fee, aggregate.fee_auth)]),
-            ),
-            (
-                fee_bearing.stamp.clone(),
-                mock_txid(&fee_bearing),
-                &fee_bearing
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(fee_bearing.fee, fee_bearing.fee_auth)]),
-            ),
-        )
+        .merge(rng, app, fee_bearing.stamp.clone(), mock_txid(&fee_bearing))
         .unwrap();
 
     let mut adjunct = fee_bearing.strip();
@@ -436,28 +415,7 @@ fn fee_applies_over_a_fee_bearing_adjunct() {
     let aggregate_stamp = signed.stamp.clone();
 
     let merged_stamp = aggregate_stamp
-        .merge(
-            rng,
-            app,
-            (
-                &signed
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(signed.fee, signed.fee_auth)]),
-            ),
-            (
-                adjunct.stamp.clone(),
-                mock_txid(&adjunct),
-                &adjunct
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(adjunct.fee, adjunct.fee_auth)]),
-            ),
-        )
+        .merge(rng, app, adjunct.stamp.clone(), mock_txid(&adjunct))
         .unwrap();
     let aggregate = Bundle {
         stamp: merged_stamp,
@@ -492,69 +450,13 @@ fn fee_bearing_aggregates_merge_and_lift() {
         bundle.stamp = bundle
             .stamp
             .clone()
-            .merge(
-                rng,
-                app,
-                (
-                    &bundle
-                        .actions
-                        .iter()
-                        .map(|action| (action.descriptor, action.tachygrams))
-                        .collect(),
-                    &BTreeMap::from([(bundle.fee, bundle.fee_auth)]),
-                ),
-                (
-                    auto.stamp.clone(),
-                    mock_txid(auto),
-                    &auto
-                        .actions
-                        .iter()
-                        .map(|action| (action.descriptor, action.tachygrams))
-                        .collect(),
-                    &BTreeMap::from([(auto.fee, auto.fee_auth)]),
-                ),
-            )
+            .merge(rng, app, auto.stamp.clone(), mock_txid(auto))
             .unwrap();
     }
     left.stamp = left
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (
-                &[&left, &left_auto]
-                    .into_iter()
-                    .flat_map(|bundle| {
-                        bundle
-                            .actions
-                            .iter()
-                            .map(|action| (action.descriptor, action.tachygrams))
-                    })
-                    .collect(),
-                &[&left, &left_auto]
-                    .into_iter()
-                    .map(|bundle| (bundle.fee, bundle.fee_auth))
-                    .collect(),
-            ),
-            (
-                right.stamp.clone(),
-                mock_txid(&right),
-                &[&right, &right_auto]
-                    .into_iter()
-                    .flat_map(|bundle| {
-                        bundle
-                            .actions
-                            .iter()
-                            .map(|action| (action.descriptor, action.tachygrams))
-                    })
-                    .collect(),
-                &[&right, &right_auto]
-                    .into_iter()
-                    .map(|bundle| (bundle.fee, bundle.fee_auth))
-                    .collect(),
-            ),
-        )
+        .merge(rng, app, right.stamp.clone(), mock_txid(&right))
         .unwrap();
     let adjunct_txids = BTreeSet::from([
         mock_txid(&left_auto),
@@ -607,63 +509,14 @@ fn innocent_seed_merges_and_strips() {
     innocent.stamp = innocent
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (
-                &innocent
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(innocent.fee, innocent.fee_auth)]),
-            ),
-            (
-                adjunct.stamp.clone(),
-                mock_txid(&adjunct),
-                &adjunct
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(adjunct.fee, adjunct.fee_auth)]),
-            ),
-        )
+        .merge(rng, app, adjunct.stamp.clone(), mock_txid(&adjunct))
         .unwrap();
 
     let (_, mut parent) = bob(app);
     parent.stamp = parent
         .stamp
         .clone()
-        .merge(
-            rng,
-            app,
-            (
-                &parent
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(parent.fee, parent.fee_auth)]),
-            ),
-            (
-                innocent.stamp.clone(),
-                mock_txid(&innocent),
-                &[&innocent, &adjunct]
-                    .into_iter()
-                    .flat_map(|bundle| {
-                        bundle
-                            .actions
-                            .iter()
-                            .map(|action| (action.descriptor, action.tachygrams))
-                    })
-                    .collect(),
-                &[&innocent, &adjunct]
-                    .into_iter()
-                    .map(|bundle| (bundle.fee, bundle.fee_auth))
-                    .collect(),
-            ),
-        )
+        .merge(rng, app, innocent.stamp.clone(), mock_txid(&innocent))
         .unwrap();
     assert_eq!(
         parent.stamp.adjuncts,

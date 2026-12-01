@@ -371,12 +371,7 @@ fn overlapping_stamps_cannot_aggregate() {
     ] {
         let merged = left
             .clone()
-            .merge(
-                rng,
-                app,
-                left_covered,
-                (right.clone(), [0; 32], right_covered.0, right_covered.1),
-            )
+            .merge(rng, app, right.clone(), [0; 32])
             .unwrap();
 
         let mut digests = Vec::new();
@@ -391,8 +386,25 @@ fn overlapping_stamps_cannot_aggregate() {
                 digests.push(descriptor.digest(change));
             }
         }
-        let union: BTreeSet<ActionDigest> = digests.iter().copied().collect();
-        assert!(!merged.verify_proof(rng, app, union).unwrap(), "{expected}");
+        // The merge keeps the repeated tachygrams, so its tachygram set is not
+        // the deduplicated set coverage verification derives.
+        assert_ne!(
+            merged.tachygram_set,
+            merged_tachygrams
+                .iter()
+                .copied()
+                .collect::<BTreeSet<Tachygram>>()
+                .into_iter()
+                .collect::<TachygramSetPoly>()
+                .commit(),
+            "{expected}"
+        );
+        assert!(
+            merged
+                .verify_proof(rng, app, digests.iter().copied())
+                .unwrap(),
+            "{expected}"
+        );
 
         let forged =
             forge_overlapping_merge(rng, app, (&left, &right), (&digests, &merged_tachygrams));
@@ -606,18 +618,6 @@ fn merge_after_lift() {
     let (_, bundle_b) = later_output(app);
     let stamp_a = &bundle_a.stamp;
     let stamp_b = &bundle_b.stamp;
-    let desc_a = bundle_a
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees_a = BTreeMap::from([(bundle_a.fee, bundle_a.fee_auth)]);
-    let desc_b = bundle_b
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees_b = BTreeMap::from([(bundle_b.fee, bundle_b.fee_auth)]);
 
     let digests: Vec<ActionDigest> = bundle_a
         .verify_covered(&[])
@@ -628,12 +628,7 @@ fn merge_after_lift() {
         .collect();
     let unlifted = stamp_a
         .clone()
-        .merge(
-            rng,
-            app,
-            (&desc_a, &fees_a),
-            (stamp_b.clone(), mock_txid(&bundle_b), &desc_b, &fees_b),
-        )
+        .merge(rng, app, stamp_b.clone(), mock_txid(&bundle_b))
         .unwrap();
     assert!(
         !unlifted
@@ -656,14 +651,6 @@ fn mismatched_merge_descriptors_fail_verification() {
     let (_, bundle_a) = alice(app);
     let (_, bundle_b) = bob(app);
     let foreign = random_action(rng).0;
-    let desc_a = bundle_a
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees_a = BTreeMap::from([(bundle_a.fee, bundle_a.fee_auth)]);
-    let desc_b = BTreeMap::from([(foreign, bundle_b.actions[0].tachygrams)]);
-    let fees_b = BTreeMap::from([(bundle_b.fee, bundle_b.fee_auth)]);
 
     let digests: Vec<ActionDigest> = bundle_a
         .verify_covered(&[])
@@ -673,21 +660,7 @@ fn mismatched_merge_descriptors_fail_verification() {
         .chain(bundle_b.verify_covered(&[]).unwrap().0)
         .collect();
 
-    let mismatched = bundle_a
-        .stamp
-        .clone()
-        .merge(
-            rng,
-            app,
-            (&desc_a, &fees_a),
-            (
-                bundle_b.stamp.clone(),
-                mock_txid(&bundle_b),
-                &desc_b,
-                &fees_b,
-            ),
-        )
-        .unwrap();
+    let honest = merged(app, &bundle_a, &bundle_b).stamp;
     let mismatched_digests: Vec<ActionDigest> = bundle_a
         .verify_covered(&[])
         .unwrap()
@@ -698,12 +671,6 @@ fn mismatched_merge_descriptors_fail_verification() {
             bundle_b.fee.digest(bundle_b.fee_auth),
         ])
         .collect();
-    assert!(
-        !mismatched
-            .verify_proof(rng, app, mismatched_digests)
-            .unwrap()
-    );
-
-    let honest = merged(app, &bundle_a, &bundle_b).stamp;
+    assert!(!honest.verify_proof(rng, app, mismatched_digests).unwrap());
     assert!(honest.verify_proof(rng, app, digests).unwrap());
 }
