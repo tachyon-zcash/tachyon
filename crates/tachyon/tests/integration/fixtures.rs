@@ -4,6 +4,7 @@ use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
 use core::ops::Deref;
 use std::{sync::Mutex, thread};
 
+use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
 use zcash_tachyon::{
     bundle::Bundle,
@@ -40,9 +41,9 @@ impl Drop for ApplicationLease {
 
 pub fn application() -> ApplicationLease {
     let application = APPLICATIONS.lock().unwrap().pop();
-    ApplicationLease(Some(
-        application.unwrap_or_else(|| stamp::proof::new_application().unwrap()),
-    ))
+    ApplicationLease(Some(application.unwrap_or_else(|| {
+        stamp::proof::new_application::<Pasta, WalletRank>(()).unwrap()
+    })))
 }
 
 pub(crate) fn keyed_rng(name: &str, key: &[u8]) -> StdRng {

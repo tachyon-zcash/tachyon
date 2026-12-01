@@ -1,4 +1,4 @@
-use ragu::udon::curve::Affine as _;
+use ragu::{WalletRank, pasta::Pasta, udon::curve::Affine as _};
 
 use super::bridge_hash;
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
 
 #[test]
 fn bridge_hash_matches_application() {
-    let app = new_application().unwrap();
+    let app = new_application::<Pasta, WalletRank>(()).unwrap();
     for commitment in [
         TachygramSetCommit::default(),
         TachygramSetPoly::from_iter([Tachygram::from(Fp::from(7))]).commit(),

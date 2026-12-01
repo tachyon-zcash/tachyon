@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
-use ragu::WalletRank;
+use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
 
 use super::*;
@@ -32,7 +32,7 @@ fn note_secret(app: &App<'_>, rng: &mut StdRng) -> ragu::Pcd<Pasta, WalletRank, 
 /// verifies; the next one panics proving its end.
 #[test]
 fn nullifier_derive_proves_only_windows_inside_the_epoch_range() {
-    let app = new_application().unwrap();
+    let app = new_application::<Pasta, WalletRank>(()).unwrap();
     let rng = &mut StdRng::seed_from_u64(0);
     let secret = note_secret(&app, rng);
     let (_, _, mk) = *secret.data();
@@ -69,7 +69,7 @@ fn nullifier_derive_proves_only_windows_inside_the_epoch_range() {
 #[test]
 #[should_panic(expected = "epoch index above EPOCH_MAX")]
 fn nullifier_derive_witness_refuses_a_window_past_the_final_epoch() {
-    let app = new_application().unwrap();
+    let app = new_application::<Pasta, WalletRank>(()).unwrap();
     let rng = &mut StdRng::seed_from_u64(0);
     let secret = note_secret(&app, rng);
     let _witness = witness::nullifier_derive((*secret.data(), ()), EpochIndex::new(EPOCH_MAX - 3));
