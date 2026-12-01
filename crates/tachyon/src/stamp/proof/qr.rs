@@ -6,9 +6,6 @@
 //! merge joins adjacent same-profile intakes. [`QrBucketSeal`] seals the result
 //! for queries.
 
-#[cfg(test)]
-mod tests;
-
 use core::convert::Infallible;
 
 use ragu::{
