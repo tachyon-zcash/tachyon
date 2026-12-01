@@ -118,21 +118,7 @@ pub(crate) fn lifted(
     key.extend_from_slice(&Fp::from(span.data().0).to_bytes());
     key.extend_from_slice(&Fp::from(span.data().1).to_bytes());
     let stamp = LIFTS.get(&key, |rng| {
-        bundle
-            .stamp
-            .clone()
-            .lift(
-                rng,
-                app,
-                &bundle
-                    .actions
-                    .iter()
-                    .map(|action| (action.descriptor, action.tachygrams))
-                    .collect(),
-                &BTreeMap::from([(bundle.fee, bundle.fee_auth)]),
-                vec![span],
-            )
-            .unwrap()
+        bundle.stamp.clone().lift(rng, app, vec![span]).unwrap()
     });
     Bundle {
         stamp,

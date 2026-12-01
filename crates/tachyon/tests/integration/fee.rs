@@ -466,14 +466,7 @@ fn fee_bearing_aggregates_merge_and_lift() {
     assert_eq!(left.stamp.adjuncts, adjunct_txids);
 
     let span = pool.anchor_span(app, BlockHeight(1)..=BlockHeight(2));
-    let lifted = left
-        .lift(
-            rng,
-            app,
-            &[left_auto.as_dyn(), right.as_dyn(), right_auto.as_dyn()],
-            vec![span],
-        )
-        .unwrap();
+    let lifted = left.lift(rng, app, vec![span]).unwrap();
     assert_eq!(lifted.stamp.adjuncts, adjunct_txids);
 
     lifted

@@ -1403,17 +1403,13 @@ fn bundle_lift_preserves_coverage() {
 
     let mut original_bytes = Vec::new();
     bundle.write(&mut original_bytes).unwrap();
-    let unchanged = bundle.clone().lift(rng, app, &[], vec![]).unwrap();
+    let unchanged = bundle.clone().lift(rng, app, vec![]).unwrap();
     let mut unchanged_bytes = Vec::new();
     unchanged.write(&mut unchanged_bytes).unwrap();
     assert_eq!(unchanged_bytes, original_bytes);
     let mut stamp_bytes = Vec::new();
     bundle.stamp.write(&mut stamp_bytes).unwrap();
-    let unchanged_stamp = bundle
-        .stamp
-        .clone()
-        .lift(rng, app, &BTreeMap::new(), &BTreeMap::new(), vec![])
-        .unwrap();
+    let unchanged_stamp = bundle.stamp.clone().lift(rng, app, vec![]).unwrap();
     let mut unchanged_stamp_bytes = Vec::new();
     unchanged_stamp.write(&mut unchanged_stamp_bytes).unwrap();
     assert_eq!(unchanged_stamp_bytes, stamp_bytes);
@@ -1422,7 +1418,7 @@ fn bundle_lift_preserves_coverage() {
 
     let span = pool.anchor_span(app, BlockHeight(1)..=BlockHeight(2));
 
-    let lifted = bundle.lift(rng, app, &[], vec![span]).unwrap();
+    let lifted = bundle.lift(rng, app, vec![span]).unwrap();
     let mut body_after = Vec::new();
     lifted.clone().strip().write(&mut body_after).unwrap();
     assert_eq!(body_after, body_before);
@@ -1465,13 +1461,12 @@ fn bundle_lift_over_an_aggregate() {
             &[&adjunct_a, &adjunct_b],
         )
         .unwrap();
-    let adjuncts = [adjunct_a.as_dyn(), adjunct_b.as_dyn()];
     let adjunct_txids = innocent.stamp.adjuncts.clone();
 
     let first = epoch1.first_block();
     let span = pool.anchor_span(app, first..=first);
 
-    let lifted = innocent.lift(rng, app, &adjuncts, vec![span]).unwrap();
+    let lifted = innocent.lift(rng, app, vec![span]).unwrap();
 
     assert_eq!(lifted.stamp.anchor, pool.block(first).anchor());
     assert_eq!(lifted.stamp.adjuncts, adjunct_txids);
