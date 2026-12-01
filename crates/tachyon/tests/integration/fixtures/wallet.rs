@@ -26,7 +26,7 @@ use zcash_tachyon::{
     value, witness,
 };
 
-use super::{Proved, keyed_rng, mock_sighash, mock_txid, pool::PoolSim, qr::QrBucketEntry};
+use super::{Proved, keyed_rng, mock_sighash, pool::PoolSim, qr::QrBucketEntry};
 
 pub fn random_action<RNG: CryptoRng>(rng: &mut RNG) -> (action::Descriptor, action::Signature) {
     let wallet = WalletSim::random(rng);
@@ -82,28 +82,6 @@ pub(crate) fn stamp_key(bundle: &Bundle<Stamp<stamp::Uncompressed>>) -> Vec<u8> 
         key.extend_from_slice(&Fp::from(tachygram).to_bytes());
     }
     key
-}
-
-pub(crate) fn merged(
-    app: &App<'_>,
-    left: &Bundle<Stamp<stamp::Uncompressed>>,
-    right: &Bundle<Stamp<stamp::Uncompressed>>,
-) -> Bundle<Stamp<stamp::Uncompressed>> {
-    static MERGES: Proved<Stamp<stamp::Uncompressed>> = Proved::new("merged_bundle");
-    let right_txid = mock_txid(right);
-    let mut key = stamp_key(left);
-    key.extend_from_slice(&stamp_key(right));
-    key.extend_from_slice(&right_txid);
-    let stamp = MERGES.get(&key, |rng| {
-        left.stamp
-            .clone()
-            .merge(rng, app, right.stamp.clone(), right_txid)
-            .unwrap()
-    });
-    Bundle {
-        stamp,
-        ..left.clone()
-    }
 }
 
 pub(crate) fn lifted(
