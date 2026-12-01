@@ -1,80 +1,32 @@
 extern crate alloc;
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    string::ToString as _,
-    vec,
-    vec::Vec,
-};
-use core::assert_matches;
+use alloc::{collections::BTreeSet, string::ToString as _, vec, vec::Vec};
+use core::{assert_matches, iter};
 
 use corez::io;
-use ragu::{WalletRank, pasta::Pasta};
 use rand::{SeedableRng as _, rngs::StdRng};
-use rand_core::CryptoRng;
 use zcash_tachyon::{
-    ActionDigest, ActionSetPoly, BlockHeight, Stamp, Tachygram, TachygramSetPoly, action, bundle,
+    ActionDigest, ActionSetPoly, BlockHeight, Stamp, Tachygram, TachygramSetPoly,
+    VerificationError, action, bundle,
     entropy::ActionEntropy,
     fee,
     stamp::{
         self, ProveError,
-        proof::{
-            App,
-            transaction::{Transaction, TransactionMerge},
-        },
+        proof::transaction::{Transaction, TransactionMerge},
     },
     value, witness,
 };
 
 use super::fixtures::application;
 use crate::fixtures::{
+    aggregator::{aggregated, aggregator, imported, publication},
     mock_sighash, mock_txid,
     pool::PoolSim,
     wallet::{
-        WalletSim, alice, alice_output_note, bob, later_output, lifted, merged, output_plan,
+        WalletSim, alice, alice_output_note, bob, compressed, later_output, lifted, output_plan,
         random_action, shared_sk, spend,
     },
 };
-
-fn forge_overlapping_merge<RNG: CryptoRng>(
-    rng: &mut RNG,
-    app: &App<'_>,
-    (stamp_a, stamp_b): (&Stamp<stamp::Uncompressed>, &Stamp<stamp::Uncompressed>),
-    (digests, tachygrams): (&[ActionDigest], &[Tachygram]),
-) -> ragu::Pcd<Pasta, WalletRank, Transaction> {
-    let left_pcd = stamp_a.proof.clone().carry::<Transaction>((
-        app.bridge_hash(stamp_a.tachygram_set.into())
-            .unwrap()
-            .into(),
-        stamp_a.anchor,
-    ));
-    let right_pcd = stamp_b.proof.clone().carry::<Transaction>((
-        app.bridge_hash(stamp_b.tachygram_set.into())
-            .unwrap()
-            .into(),
-        stamp_b.anchor,
-    ));
-
-    let merged_acts = digests.iter().copied().collect::<ActionSetPoly>();
-    let merged_tg = tachygrams.iter().copied().collect::<TachygramSetPoly>();
-
-    let (pcd, ()) = app
-        .fuse(
-            rng,
-            TransactionMerge,
-            witness::transaction_merge(
-                (*left_pcd.data(), *right_pcd.data()),
-                merged_acts,
-                merged_tg,
-            ),
-            left_pcd,
-            right_pcd,
-        )
-        .unwrap();
-
-    pcd
-}
 
 #[test]
 fn plan_prove_rejects_invalid_inputs() {
@@ -285,36 +237,33 @@ fn plan_prove_lifts_a_spend_along_spans() {
 
 #[test]
 fn overlapping_stamps_cannot_aggregate() {
-    let app = &application();
+    let wallet_app = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
     let wallet = WalletSim::new(shared_sk());
     let pool = PoolSim::shared();
     let anchor = pool.mint_anchor();
-    let (_, alice_bundle) = alice(app);
-    let alice_note = alice_output_note();
-    let desc_a: BTreeMap<_, _> = alice_bundle
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fees_a = BTreeMap::from([(alice_bundle.fee, alice_bundle.fee_auth)]);
-    let output_a = alice_bundle.stamp;
-    let plan_b = output_plan(rng, alice_note);
-    let max_fee_note = wallet.random_note(0);
-    let (output_b, desc_b, change_b, v_fee) = bundle::Plan::new(vec![], vec![plan_b], max_fee_note)
-        .stamp_plan(anchor, value::Positive::ZERO)
-        .prove(rng, app, &wallet.pak, vec![])
+    let (_, output_a) = alice(wallet_app);
+    let plan_b = bundle::Plan::new(
+        vec![],
+        vec![output_plan(rng, alice_output_note())],
+        wallet.random_note(0),
+    );
+    let signatures_b = plan_b
+        .sign(
+            rng,
+            &mock_sighash(plan_b.commitment().unwrap()),
+            &wallet.sk.derive_auth_private(),
+        )
         .unwrap();
-    let fees_b = BTreeMap::from([(
-        fee::Descriptor {
-            cv_feemax: max_fee_note.cv_feemax(),
-            v_fee,
-        },
-        change_b,
-    )]);
-    let (_, spend_a) = spend(app);
+    let proof_b = plan_b
+        .stamp_plan(anchor, value::Positive::ZERO)
+        .prove(rng, wallet_app, &wallet.pak, vec![])
+        .unwrap();
+    let output_b = plan_b.assemble(signatures_b, proof_b);
+    let (_, spend_a) = spend(wallet_app);
     let note = PoolSim::shared_note(1000);
-    let spendable = wallet.spendable_init(app, pool, &note, BlockHeight(1));
+    let spendable = wallet.spendable_init(wallet_app, pool, &note, BlockHeight(1));
     let rcv = value::Trapdoor::random(rng);
     let theta = ActionEntropy::random(rng);
     let spend_plan = action::Plan::spend(note, theta, rcv, |alpha| {
@@ -333,94 +282,98 @@ fn overlapping_stamps_cannot_aggregate() {
         .stamp_plan(anchor, value::Positive::ZERO)
         .prove(
             rng,
-            app,
+            wallet_app,
             &wallet.pak,
-            vec![(wallet.note_secret(app, note), spendable, vec![])],
+            vec![(wallet.note_secret(wallet_app, note), spendable, vec![])],
         )
         .unwrap();
     let spend_b = plan.assemble(signatures, proof);
-    let fixture_pairs = spend_a
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let fixture_fees = BTreeMap::from([(spend_a.fee, spend_a.fee_auth)]);
-    let reproven_actions = spend_b
-        .actions
-        .iter()
-        .map(|action| (action.descriptor, action.tachygrams))
-        .collect();
-    let overlap_fees = BTreeMap::from([(spend_b.fee, spend_b.fee_auth)]);
 
-    for ((left, left_covered), (right, right_covered), expected) in [
-        (
-            (output_a.clone(), (&desc_a, &fees_a)),
-            (output_b, (&desc_b, &fees_b)),
-            "two outputs of the same note",
-        ),
-        (
-            (spend_a.stamp, (&fixture_pairs, &fixture_fees)),
-            (spend_b.stamp, (&reproven_actions, &overlap_fees)),
-            "a spend reproven in both stamps",
-        ),
-        (
-            (output_a.clone(), (&desc_a, &fees_a)),
-            (output_a, (&desc_a, &fees_a)),
-            "a stamp merged with itself",
-        ),
+    for (left, right, expected) in [
+        (&output_a, &output_b, "two outputs of the same note"),
+        (&spend_a, &spend_b, "a spend reproven in both stamps"),
+        (&output_a, &output_a, "a stamp merged with itself"),
     ] {
-        let merged = left
-            .clone()
-            .merge(rng, app, right.clone(), [0; 32])
+        let merged = imported(app, left)
+            .merge(rng, app, imported(app, right), mock_txid(right))
             .unwrap();
 
-        let mut digests = Vec::new();
-        let mut merged_tachygrams = Vec::new();
-        for (descriptors, fees) in [left_covered, right_covered] {
-            for (descriptor, &pair) in descriptors {
-                merged_tachygrams.extend(<[Tachygram; 2]>::from(pair));
-                digests.push(descriptor.digest(pair));
-            }
-            for (descriptor, &change) in fees {
-                merged_tachygrams.push(change);
-                digests.push(descriptor.digest(change));
-            }
+        // The honest merge binds the multiset, not the deduplicated set.
+        let mut all = Vec::new();
+        let mut tachygrams = BTreeSet::new();
+        for body in [left, right] {
+            all.extend(body.verify_covered(&[]).unwrap().0);
+            tachygrams.extend(
+                body.actions
+                    .iter()
+                    .flat_map(|action| {
+                        let (first, second) = action.tachygrams;
+                        iter::once(first).chain([second])
+                    })
+                    .chain([body.fee_auth]),
+            );
         }
-        // The merge keeps the repeated tachygrams, so its tachygram set is not
-        // the deduplicated set coverage verification derives.
-        assert_ne!(
-            merged.tachygram_set,
-            merged_tachygrams
-                .iter()
-                .copied()
-                .collect::<BTreeSet<Tachygram>>()
-                .into_iter()
-                .collect::<TachygramSetPoly>()
-                .commit(),
+        let tachygram_poly = tachygrams.into_iter().collect::<TachygramSetPoly>();
+        let tachygram_set = tachygram_poly.commit();
+        let stamp = merged
+            .rerandomize(rng, app)
+            .unwrap()
+            .compress(rng, app)
+            .unwrap();
+        assert!(
+            stamp.verify_proof(rng, app, all.iter().copied()).unwrap(),
             "{expected}"
         );
+        // Coverage refuses the repeated leaves before the proof.
+        let stripped = compressed(wallet_app, right).strip();
+        assert_matches!(
+            publication(left, stamp.clone()).verify(
+                rng,
+                app,
+                &mock_sighash(left.commitment()),
+                &[&stripped],
+            ),
+            Err(VerificationError::Coverage(_)),
+            "{expected}"
+        );
+        let deduplicated = Stamp {
+            tachygram_set,
+            ..stamp
+        };
         assert!(
-            merged
-                .verify_proof(rng, app, digests.iter().copied())
+            !deduplicated
+                .verify_proof(rng, app, all.iter().copied())
                 .unwrap(),
             "{expected}"
         );
 
-        let forged =
-            forge_overlapping_merge(rng, app, (&left, &right), (&digests, &merged_tachygrams));
-        let stamp = Stamp {
-            anchor: forged.data().1,
-            tachygram_set: merged_tachygrams
-                .iter()
-                .copied()
-                .collect::<BTreeSet<Tachygram>>()
-                .into_iter()
-                .collect::<TachygramSetPoly>()
-                .commit(),
-            adjuncts: BTreeSet::new(),
-            proof: Box::new(forged.proof().clone()),
-        };
-        assert!(!stamp.verify_proof(rng, app, digests).unwrap());
+        // A merge that hides the overlap does not verify.
+        let digests: BTreeSet<_> = all.into_iter().collect();
+        let [left_pcd, right_pcd] = [left, right].map(|body| {
+            let operand = imported(app, body);
+            let bridge = wallet_app
+                .bridge_hash(operand.tachygram_set.into())
+                .unwrap()
+                .into();
+            operand.proof.carry::<Transaction>((bridge, operand.anchor))
+        });
+        let (forged, ()) = app
+            .fuse(
+                rng,
+                TransactionMerge,
+                witness::transaction_merge(
+                    (*left_pcd.data(), *right_pcd.data()),
+                    digests.into_iter().collect::<ActionSetPoly>(),
+                    tachygram_poly,
+                ),
+                left_pcd,
+                right_pcd,
+            )
+            .unwrap();
+        assert!(
+            !app.verify_uncompressed(&forged, &mut *rng).unwrap(),
+            "{expected}"
+        );
     }
 }
 
@@ -566,14 +519,12 @@ fn lift_moves_the_anchor_and_keeps_the_proof_valid() {
 
 #[test]
 fn merge_after_lift() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
     let pool = PoolSim::shared();
-    let (_, bundle_a) = alice(app);
-    let (_, bundle_b) = later_output(app);
-    let stamp_a = &bundle_a.stamp;
-    let stamp_b = &bundle_b.stamp;
-
+    let (_, bundle_a) = alice(wallet);
+    let (_, bundle_b) = later_output(wallet);
     let digests: Vec<ActionDigest> = bundle_a
         .verify_covered(&[])
         .unwrap()
@@ -581,9 +532,9 @@ fn merge_after_lift() {
         .into_iter()
         .chain(bundle_b.verify_covered(&[]).unwrap().0)
         .collect();
-    let unlifted = stamp_a
-        .clone()
-        .merge(rng, app, stamp_b.clone(), mock_txid(&bundle_b))
+
+    let unlifted = imported(app, &bundle_a)
+        .merge(rng, app, imported(app, &bundle_b), mock_txid(&bundle_b))
         .unwrap();
     assert!(
         !unlifted
@@ -591,41 +542,38 @@ fn merge_after_lift() {
             .unwrap()
     );
 
-    let lifted_a = lifted(app, &bundle_a, pool, BlockHeight(1)..=BlockHeight(2));
-
-    assert_eq!(lifted_a.stamp.anchor, stamp_b.anchor);
-    let combined = merged(app, &lifted_a, &bundle_b);
-    assert_eq!(combined.stamp.anchor, lifted_a.stamp.anchor);
-    assert!(combined.stamp.verify_proof(rng, app, digests).unwrap());
+    // The wallet lifts its own transaction before publishing it.
+    let lifted_a = lifted(wallet, &bundle_a, pool, BlockHeight(1)..=BlockHeight(2));
+    assert_eq!(lifted_a.stamp.anchor, bundle_b.stamp.anchor);
+    let combined = aggregated(app, &lifted_a, &bundle_b);
+    assert_eq!(combined.anchor, lifted_a.stamp.anchor);
+    assert!(combined.verify_proof(rng, app, digests).unwrap());
 }
 
 #[test]
 fn mismatched_merge_descriptors_fail_verification() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let (_, bundle_a) = alice(app);
-    let (_, bundle_b) = bob(app);
+    let (_, bundle_a) = alice(wallet);
+    let (_, bundle_b) = bob(wallet);
     let foreign = random_action(rng).0;
-
-    let digests: Vec<ActionDigest> = bundle_a
-        .verify_covered(&[])
-        .unwrap()
-        .0
-        .into_iter()
-        .chain(bundle_b.verify_covered(&[]).unwrap().0)
-        .collect();
-
-    let honest = merged(app, &bundle_a, &bundle_b).stamp;
-    let mismatched_digests: Vec<ActionDigest> = bundle_a
-        .verify_covered(&[])
-        .unwrap()
-        .0
-        .into_iter()
-        .chain([
-            foreign.digest(bundle_b.actions[0].tachygrams),
-            bundle_b.fee.digest(bundle_b.fee_auth),
-        ])
-        .collect();
+    let honest = aggregated(app, &bundle_a, &bundle_b);
+    let (digests, _) = bundle_a.verify_covered(&[]).unwrap();
+    let mismatched_digests = digests.iter().copied().chain([
+        foreign.digest(bundle_b.actions[0].tachygrams),
+        bundle_b.fee.digest(bundle_b.fee_auth),
+    ]);
     assert!(!honest.verify_proof(rng, app, mismatched_digests).unwrap());
-    assert!(honest.verify_proof(rng, app, digests).unwrap());
+    assert!(
+        honest
+            .verify_proof(
+                rng,
+                app,
+                digests
+                    .into_iter()
+                    .chain(bundle_b.verify_covered(&[]).unwrap().0)
+            )
+            .unwrap()
+    );
 }

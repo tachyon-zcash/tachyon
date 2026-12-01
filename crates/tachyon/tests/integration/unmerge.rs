@@ -1,152 +1,129 @@
 extern crate alloc;
 
-use alloc::{collections::BTreeSet, vec};
+use alloc::{collections::BTreeSet, vec, vec::Vec};
 use core::assert_matches;
 
 use rand::{SeedableRng as _, rngs::StdRng};
 use zcash_tachyon::{
     ActionSetPoly, Anchor, BlockHeight, Tachygram, TachygramSetPoly, VerificationError,
     VerifyCoverageError, bundle,
-    stamp::{
-        self, Stamp,
-        proof::transaction::{Transaction, TransactionUnmerge},
-    },
+    stamp::proof::transaction::{Transaction, TransactionUnmerge},
     value, witness,
 };
 
 use super::fixtures::application;
 use crate::fixtures::{
+    aggregator::{aggregated, aggregator, imported, publication, verify_on},
     mock_sighash, mock_txid,
     pool::PoolSim,
     wallet::{
-        WalletSim, alice, alice_max_fee_note, bob, compressed, later_output, lifted, merged,
-        output_plan, outputs_with_fees, shared_sk,
+        WalletSim, alice, alice_max_fee_note, bob, compressed, later_output, lifted, output_plan,
+        outputs_with_fees, shared_sk,
     },
 };
 
 #[test]
 fn unmerge_removes_a_divisor_across_merge_boundaries() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let (_, alice) = alice(app);
-    let (_, bob) = bob(app);
-    let [(_, carol), _, _] = outputs_with_fees(app);
+    let (_, alice) = alice(wallet);
+    let (_, bob) = bob(wallet);
+    let [(_, carol), _, _] = outputs_with_fees(wallet);
     let (bob_txid, carol_txid) = (mock_txid(&bob), mock_txid(&carol));
-    let all_three = merged(app, &alice, &bob)
-        .stamp
-        .merge(rng, app, carol.stamp.clone(), carol_txid)
+    let all_three = aggregated(app, &alice, &bob)
+        .merge(rng, app, imported(app, &carol), carol_txid)
         .unwrap();
     assert_eq!(all_three.adjuncts, BTreeSet::from([bob_txid, carol_txid]));
 
-    let decoded_aggregate = {
-        let mut bytes = Vec::new();
-        all_three.write(&mut bytes).unwrap();
-        Stamp::<stamp::Uncompressed>::read(&*bytes).unwrap()
-    };
-    assert_eq!(decoded_aggregate.adjuncts, all_three.adjuncts);
     for (divisor, adjuncts) in [
-        (bob.stamp.clone(), vec![carol.clone()]),
-        (
-            bob.stamp.merge(rng, app, carol.stamp, carol_txid).unwrap(),
-            vec![],
-        ),
+        (imported(app, &bob), vec![carol.clone()]),
+        (aggregated(app, &bob, &carol), vec![]),
     ] {
-        let mut unmerged = alice.clone();
-        unmerged.stamp = decoded_aggregate
+        let unmerged = all_three
             .clone()
             .unmerge(rng, app, divisor, bob_txid)
             .unwrap();
         let stripped: Vec<_> = adjuncts
             .into_iter()
-            .map(|body| compressed(app, &body).strip())
+            .map(|body| compressed(wallet, &body).strip())
             .collect();
-        assert_eq!(
-            unmerged.stamp.adjuncts,
-            stripped.iter().map(mock_txid).collect()
-        );
-        unmerged
-            .verify(
-                rng,
-                app,
-                &mock_sighash(unmerged.commitment()),
-                &stripped.iter().collect::<Vec<_>>(),
-            )
-            .unwrap();
+        assert_eq!(unmerged.adjuncts, stripped.iter().map(mock_txid).collect());
+        verify_on(
+            app,
+            rng,
+            &alice,
+            unmerged,
+            &stripped.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
     }
 }
 
 #[test]
 fn unmerge_hostless_quotient_fails_coverage_on_its_host() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let [(_, alice), (_, bob), (_, mut carol)] = outputs_with_fees(app);
+    let [(_, alice), (_, bob), (_, carol)] = outputs_with_fees(wallet);
     let (alice_txid, bob_txid) = (mock_txid(&alice), mock_txid(&bob));
 
-    let on_alice = alice
-        .stamp
-        .clone()
-        .merge(rng, app, bob.stamp.clone(), bob_txid)
-        .unwrap();
+    let on_alice = aggregated(app, &alice, &bob);
     assert_eq!(on_alice.adjuncts, BTreeSet::from([bob_txid]));
 
-    let mut kept = alice.clone();
-    kept.stamp = on_alice
+    let kept = on_alice
         .clone()
-        .unmerge(rng, app, bob.stamp.clone(), bob_txid)
+        .unmerge(rng, app, imported(app, &bob), bob_txid)
         .unwrap();
-    assert!(kept.is_autonome());
-    kept.verify(rng, app, &mock_sighash(kept.commitment()), &[])
-        .unwrap();
+    assert!(kept.adjuncts.is_empty());
+    verify_on(app, rng, &alice, kept, &[]).unwrap();
 
-    let mut hostless = alice.clone();
-    hostless.stamp = on_alice
+    let hostless = on_alice
         .clone()
-        .unmerge(rng, app, alice.stamp.clone(), alice_txid)
+        .unmerge(rng, app, imported(app, &alice), alice_txid)
         .unwrap();
-    assert_eq!(hostless.stamp.adjuncts, BTreeSet::from([bob_txid]));
+    assert_eq!(hostless.adjuncts, BTreeSet::from([bob_txid]));
     assert_matches!(
-        hostless.verify(rng, app, &mock_sighash(hostless.commitment()), &[]),
+        verify_on(app, rng, &alice, hostless, &[]),
         Err(VerificationError::Coverage(
             VerifyCoverageError::WrongTachygramSet
         ))
     );
 
-    let carol_fee = carol.fee.v_fee;
-    let rehosted = carol
-        .stamp
-        .clone()
+    let rehosted = imported(app, &carol)
         .merge(rng, app, on_alice, alice_txid)
         .unwrap();
     assert_eq!(rehosted.adjuncts, BTreeSet::from([alice_txid, bob_txid]));
-    carol.stamp = rehosted.unmerge(rng, app, alice.stamp, alice_txid).unwrap();
-    assert_eq!(carol.fee.v_fee, carol_fee);
-    assert_eq!(carol.stamp.adjuncts, BTreeSet::from([bob_txid]));
-    let stripped_bob = compressed(app, &bob).strip();
-    carol
-        .verify(
-            rng,
-            app,
-            &mock_sighash(carol.commitment()),
-            &[&stripped_bob],
-        )
+    let quotient = rehosted
+        .unmerge(rng, app, imported(app, &alice), alice_txid)
         .unwrap();
+    assert_eq!(quotient.adjuncts, BTreeSet::from([bob_txid]));
+    verify_on(
+        app,
+        rng,
+        &carol,
+        quotient,
+        &[&compressed(wallet, &bob).strip()],
+    )
+    .unwrap();
 }
 
 #[test]
 fn unmerge_by_a_lifted_divisor() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
     let pool = PoolSim::shared();
-    let (_, earlier) = alice(app);
-    let (_, mut later) = later_output(app);
-    let lifted_bundle = lifted(app, &earlier, pool, BlockHeight(1)..=BlockHeight(2));
-    let lifted_divisor = lifted_bundle.stamp.clone();
+    let (_, earlier) = alice(wallet);
+    let (_, later) = later_output(wallet);
+    // The wallet lifts its own transaction before publishing it.
+    let lifted_bundle = lifted(wallet, &earlier, pool, BlockHeight(1)..=BlockHeight(2));
     let earlier_txid = mock_txid(&earlier);
-    let dividend = merged(app, &later, &lifted_bundle).stamp;
+    let dividend = aggregated(app, &later, &lifted_bundle);
 
     let unaligned = dividend
         .clone()
-        .unmerge(rng, app, earlier.stamp, earlier_txid)
+        .unmerge(rng, app, imported(app, &earlier), earlier_txid)
         .unwrap();
     assert!(
         !unaligned
@@ -154,31 +131,31 @@ fn unmerge_by_a_lifted_divisor() {
             .unwrap()
     );
 
-    later.stamp = dividend
-        .unmerge(rng, app, lifted_divisor, earlier_txid)
+    let quotient = dividend
+        .unmerge(rng, app, imported(app, &lifted_bundle), earlier_txid)
         .unwrap();
-    later
-        .verify(rng, app, &mock_sighash(later.commitment()), &[])
-        .unwrap();
+    verify_on(app, rng, &later, quotient, &[]).unwrap();
 }
 
 #[test]
 fn unmerge_by_itself_leaves_no_leaves() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let (_, mut alice) = alice(app);
+    let (_, alice) = alice(wallet);
 
-    let quotient = alice
-        .stamp
-        .clone()
-        .unmerge(rng, app, alice.stamp.clone(), mock_txid(&alice))
+    let quotient = imported(app, &alice)
+        .unmerge(rng, app, imported(app, &alice), mock_txid(&alice))
         .unwrap();
-    assert!(quotient.verify_proof(rng, app, []).unwrap());
     assert!(quotient.adjuncts.is_empty());
-
-    alice.stamp = quotient;
+    let stamp = quotient
+        .rerandomize(rng, app)
+        .unwrap()
+        .compress(rng, app)
+        .unwrap();
+    assert!(stamp.verify_proof(rng, app, []).unwrap());
     assert_matches!(
-        alice.verify(rng, app, &mock_sighash(alice.commitment()), &[]),
+        publication(&alice, stamp).verify(rng, app, &mock_sighash(alice.commitment()), &[]),
         Err(VerificationError::Coverage(
             VerifyCoverageError::WrongTachygramSet
         ))
@@ -187,11 +164,12 @@ fn unmerge_by_itself_leaves_no_leaves() {
 
 #[test]
 fn unmerge_splitting_a_bundle() {
-    let app = &application();
+    let wallet_app = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
     let wallet = WalletSim::new(shared_sk());
     let anchor = PoolSim::shared().mint_anchor();
-    let (alice_plan, alice) = alice(app);
+    let (alice_plan, alice) = alice(wallet_app);
     let kept_plan = output_plan(rng, wallet.random_note(300));
     let removed_plan = alice_plan
         .iter_actions(|_| None, |plan| Some(*plan))
@@ -204,7 +182,7 @@ fn unmerge_splitting_a_bundle() {
     let plan = bundle::Plan::new(vec![], vec![kept_plan, removed_plan], max_fee_note);
     let proof = plan
         .stamp_plan(anchor, value::Positive::ZERO)
-        .prove(rng, app, &wallet.pak, vec![])
+        .prove(rng, wallet_app, &wallet.pak, vec![])
         .unwrap();
     let signatures = plan
         .sign(
@@ -213,7 +191,7 @@ fn unmerge_splitting_a_bundle() {
             &wallet.sk.derive_auth_private(),
         )
         .unwrap();
-    let mut whole = plan.assemble(signatures, proof);
+    let whole = plan.assemble(signatures, proof);
     let kept_index = whole
         .actions
         .iter()
@@ -221,17 +199,19 @@ fn unmerge_splitting_a_bundle() {
         .unwrap();
     let kept_digest = whole.verify_covered(&[]).unwrap().0[kept_index];
 
-    let quotient = whole
-        .stamp
-        .clone()
-        .unmerge(rng, app, alice.stamp.clone(), mock_txid(&alice))
+    // Alice's bundle holds the removed action and the same fee leaf.
+    let quotient = imported(app, &whole)
+        .unmerge(rng, app, imported(app, &alice), mock_txid(&alice))
         .unwrap();
-    assert!(quotient.verify_proof(rng, app, [kept_digest]).unwrap());
     assert!(quotient.adjuncts.is_empty());
-
-    whole.stamp = quotient;
+    let stamp = quotient
+        .rerandomize(rng, app)
+        .unwrap()
+        .compress(rng, app)
+        .unwrap();
+    assert!(stamp.verify_proof(rng, app, [kept_digest]).unwrap());
     assert_matches!(
-        whole.verify(rng, app, &mock_sighash(whole.commitment()), &[]),
+        publication(&whole, stamp).verify(rng, app, &mock_sighash(whole.commitment()), &[]),
         Err(VerificationError::Coverage(
             VerifyCoverageError::WrongTachygramSet
         ))
@@ -240,7 +220,8 @@ fn unmerge_splitting_a_bundle() {
 
 #[test]
 fn unmerge_rejects_a_reproven_note_as_divisor() {
-    let app = &application();
+    let wallet_app = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
     let wallet = WalletSim::new(shared_sk());
     let anchor = Anchor::random(rng);
@@ -259,28 +240,24 @@ fn unmerge_rejects_a_reproven_note_as_divisor() {
             .unwrap();
         let proof = plan
             .stamp_plan(anchor, fee)
-            .prove(rng, app, &wallet.pak, vec![])
+            .prove(rng, wallet_app, &wallet.pak, vec![])
             .unwrap();
         plan.assemble(signatures, proof)
     });
     let (_, other) = wallet.bundle(
-        app,
+        wallet_app,
         anchor,
         &[],
         &[wallet.random_note(200)],
         wallet.random_note(0),
         value::Positive::ZERO,
     );
-    let dividend = original
-        .stamp
-        .clone()
-        .merge(rng, app, other.stamp.clone(), mock_txid(&other))
-        .unwrap();
+    let dividend = aggregated(app, &original, &other);
     let (original_digests, _) = original.verify_covered(&[]).unwrap();
     let (_, original_action_digests) = original_digests.split_last().unwrap();
     let (other_digests, _) = other.verify_covered(&[]).unwrap();
     let quotient = dividend
-        .unmerge(rng, app, reproven.stamp.clone(), mock_txid(&reproven))
+        .unmerge(rng, app, imported(app, &reproven), mock_txid(&reproven))
         .unwrap();
     assert!(
         !quotient
@@ -295,11 +272,11 @@ fn unmerge_rejects_a_reproven_note_as_divisor() {
 
 #[test]
 fn unmerge_binds_its_sets() {
-    let app = &application();
+    let wallet = &application();
+    let app = &aggregator();
     let rng = &mut StdRng::seed_from_u64(0);
-    let (_, alice) = alice(app);
-    let (_, bob) = bob(app);
-    let alice_bob = merged(app, &alice, &bob).stamp;
+    let (_, alice) = alice(wallet);
+    let (_, bob) = bob(wallet);
 
     let alice_members = alice
         .actions
@@ -311,30 +288,25 @@ fn unmerge_binds_its_sets() {
         .iter()
         .flat_map(|action| <[Tachygram; 2]>::from(action.tachygrams))
         .chain([bob.fee_auth]);
-    let alice_bob_tachygrams: TachygramSetPoly =
-        alice_members.clone().chain(bob_members.clone()).collect();
-    let alice_actions: ActionSetPoly = alice.verify_covered(&[]).unwrap().0.into_iter().collect();
-    let alice_tachygrams: TachygramSetPoly = alice_members.clone().collect();
-    let bob_actions: ActionSetPoly = bob.verify_covered(&[]).unwrap().0.into_iter().collect();
-    let bob_tachygrams: TachygramSetPoly = bob_members.clone().collect();
-    let dividend_header = (
-        app.bridge_hash(alice_bob_tachygrams.commit().into())
+    let alice_digests = alice.verify_covered(&[]).unwrap().0;
+    let bob_digests = bob.verify_covered(&[]).unwrap().0;
+    let alice_actions = alice_digests.iter().copied().collect::<ActionSetPoly>();
+    let bob_actions = bob_digests.iter().copied().collect::<ActionSetPoly>();
+    let alice_tachygrams = alice_members.clone().collect::<TachygramSetPoly>();
+
+    let [alice_bob, bob_pcd] = [aggregated(app, &alice, &bob), imported(app, &bob)].map(|stamp| {
+        let bridge = wallet
+            .bridge_hash(stamp.tachygram_set.into())
             .unwrap()
-            .into(),
-        alice_bob.anchor,
-    );
-    let divisor_header = (
-        app.bridge_hash(bob_tachygrams.commit().into())
-            .unwrap()
-            .into(),
-        bob.stamp.anchor,
-    );
+            .into();
+        stamp.proof.carry::<Transaction>((bridge, stamp.anchor))
+    });
+
     let valid = witness::transaction_unmerge(
-        (dividend_header, divisor_header),
+        (*alice_bob.data(), *bob_pcd.data()),
         alice_actions,
         alice_tachygrams,
     );
-
     for (corrupt, expected) in [
         (
             {
@@ -362,11 +334,8 @@ fn unmerge_binds_its_sets() {
                 rng,
                 TransactionUnmerge,
                 corrupt,
-                alice_bob
-                    .proof
-                    .clone()
-                    .carry::<Transaction>(dividend_header),
-                bob.stamp.proof.clone().carry::<Transaction>(divisor_header),
+                alice_bob.clone(),
+                bob_pcd.clone(),
             )
             .unwrap();
         assert!(
