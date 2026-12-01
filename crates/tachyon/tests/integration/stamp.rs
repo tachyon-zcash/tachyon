@@ -452,6 +452,26 @@ fn verify_proof_action_multiset_invariants() {
 }
 
 #[test]
+fn rerandomized_stamps_still_verify() {
+    let app = &application();
+    let rng = &mut StdRng::seed_from_u64(0);
+    let (_, signed) = alice(app);
+    let sighash = mock_sighash(signed.commitment());
+    let fresh = bundle::Bundle {
+        stamp: signed.stamp.clone().rerandomize(rng, app).unwrap(),
+        ..signed.clone()
+    };
+    assert_ne!(
+        fresh.stamp.proof.to_bytes().unwrap(),
+        signed.stamp.proof.to_bytes().unwrap()
+    );
+    assert_eq!(
+        fresh.verify(rng, app, &sighash, &[]).unwrap(),
+        signed.stamp.tachygram_set
+    );
+}
+
+#[test]
 fn read_rejects_wrong_proof_size() {
     let app = &application();
     let rng = &mut StdRng::seed_from_u64(0);
@@ -481,7 +501,11 @@ fn read_rejects_wrong_proof_size() {
         assert_eq!(reader.len(), proof.len() - compressed_size);
     }
 
-    let compressed = stamp.compress(rng, app).unwrap();
+    let compressed = stamp
+        .rerandomize(rng, app)
+        .unwrap()
+        .compress(rng, app)
+        .unwrap();
     {
         let proof = compressed.proof.to_bytes().unwrap();
         let mut bytes = Vec::new();

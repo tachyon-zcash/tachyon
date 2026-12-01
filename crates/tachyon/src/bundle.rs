@@ -729,15 +729,7 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
     /// depend on nothing outside it.
     #[must_use]
     pub fn strip(self) -> Bundle<()> {
-        Bundle {
-            actions: self.actions,
-            value_balance: self.value_balance,
-            fee: self.fee,
-            fee_auth: self.fee_auth,
-            binding_sig: self.binding_sig,
-            memo: self.memo,
-            stamp: (),
-        }
+        self.with_stamp(())
     }
 
     /// Whether the stamp lists no adjuncts.
@@ -898,6 +890,20 @@ impl<P: stamp::Proof> Bundle<Stamp<P>> {
 }
 
 impl<S: StampState> Bundle<S> {
+    /// Replace the stamp, keeping every other field.
+    #[must_use]
+    pub fn with_stamp<T: StampState>(self, stamp: T) -> Bundle<T> {
+        Bundle {
+            actions: self.actions,
+            value_balance: self.value_balance,
+            fee: self.fee,
+            fee_auth: self.fee_auth,
+            binding_sig: self.binding_sig,
+            memo: self.memo,
+            stamp,
+        }
+    }
+
     /// Borrow this bundle as a trait object.
     #[must_use]
     pub fn as_dyn(&self) -> &Bundle<dyn StampState>

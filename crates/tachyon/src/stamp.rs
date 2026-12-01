@@ -415,8 +415,9 @@ impl Plan {
     /// The planned actions are recursively merged via [`ActionMerge`] into a
     /// single proof, whose coverage is the planned descriptors. [`FeeFuse`]
     /// then applies the fee, or [`FeeSeed`] proves it for a plan with no
-    /// actions. This method rerandomizes the resulting stamp, which lists no
-    /// adjuncts.
+    /// actions. The resulting stamp lists no adjuncts and is not rerandomized
+    /// (see [`Stamp`]). The fee step takes the max fee note as private input,
+    /// so even when not rerandomized, the proof does not carry it.
     ///
     /// # Errors
     ///
@@ -602,10 +603,7 @@ impl Plan {
             },
         };
 
-        let (proof, (_, anchor)) = app
-            .rerandomize(pcd, rng)
-            .map_err(ProveError::ProofFailed)?
-            .into_parts();
+        let (proof, (_, anchor)) = pcd.into_parts();
         tachygrams.insert(change);
         let tachygram_set = tachygrams
             .iter()
@@ -652,16 +650,30 @@ pub type Compressed = ragu::CompressedProof<Pasta>;
 /// [`Self::tachygram_set`].
 ///
 /// In this crate, lifting, merging and unmerging take an [`Uncompressed`]
-/// proof. [`Self::compress`] produces a stamp with a [`Compressed`] proof.
-/// A stamp with either proof type can be read, written and verified. The crate
-/// cannot decompress a proof.
+/// proof. [`Self::compress`] produces a stamp with a [`Compressed`] proof for
+/// publication. A stamp with either proof type can be read, written and
+/// verified. The crate cannot decompress a proof.
 ///
 /// Verify every received stamp before extending it. Draw randomness for every
-/// proving call from an unpredictable source. Rerandomize a stamp before
-/// releasing it, using the release's shared bootstrap proof. A full proof
-/// that was not rerandomized holds in the clear its inputs' headers, the steps
-/// that made them and their instances, and its own opening points and values.
-/// For [`spend::SpendBind`] that is the spent note's opening and master key.
+/// proving call from an unpredictable source.
+///
+/// A full (uncompressed) proof that has not been rerandomized shows the header
+/// of each proof its last step consumed, which steps made those proofs, and the
+/// input proofs' commitments and challenges that link it to them. An action
+/// proof's header is its anchor, a transaction proof's is its tachygram set's
+/// bridge hash and its anchor, and a span proof's is its start anchor and end
+/// anchor. Challenges are random values derived from the input proofs, which a
+/// reader holding those proofs can recompute and match. A stamp's last step
+/// consumes only action, transaction and span proofs, so these headers carry
+/// no note openings or keys.
+///
+/// Nothing in this crate rerandomizes on the caller's behalf: proving, lifting,
+/// merging, unmerging and compressing do not. A caller publishing a stamp or
+/// handing a full proof to someone else rerandomizes it first with
+/// [`Stamp::rerandomize`]. A stamp that was not rerandomized verifies like any
+/// other, so nothing catches the omission; only privacy is lost, for example a
+/// reader can link the stamp to a stamp they saw before it was merged or
+/// lifted.
 #[derive(Clone, Debug)]
 pub struct Stamp<P: Proof> {
     /// The historic pool state for which this stamp is valid.
@@ -934,8 +946,7 @@ impl Stamp<Uncompressed> {
                 )?
                 .0;
         }
-        let anchor = transaction_pcd.data().1;
-        let proof = app.rerandomize(transaction_pcd, rng)?.proof().clone();
+        let (proof, (_, anchor)) = transaction_pcd.into_parts();
 
         Ok(Self {
             anchor,
@@ -950,8 +961,10 @@ impl Stamp<Uncompressed> {
     /// Successful construction does not guarantee that the lifted stamp
     /// verifies.
     ///
-    /// Rerandomizes after the last span. If `spans` is empty, returns the
-    /// original stamp without inspecting the descriptors or rerandomizing.
+    /// The lifted proof is not rerandomized, so it shows the prior stamp's
+    /// header and the span's header.
+    /// If `spans` is empty, returns the original stamp without inspecting the
+    /// descriptors.
     ///
     /// # Errors
     ///
@@ -982,7 +995,7 @@ impl Stamp<Uncompressed> {
         self.prove_lift(rng, app, action_digests, spans)
     }
 
-    /// Merges two stamps into one covering stamp and rerandomizes it.
+    /// Merges two stamps into one covering stamp, without rerandomizing it.
     /// Successful construction does not guarantee that the merged stamp
     /// verifies.
     ///
@@ -1066,15 +1079,6 @@ impl Stamp<Uncompressed> {
             .copied()
             .collect::<TachygramSetPoly>()
             .commit();
-        let proof = app
-            .rerandomize(
-                merged_proof
-                    .carry::<Transaction>((bridge_hash(tachygram_set.into()).into(), anchor)),
-                rng,
-            )?
-            .proof()
-            .clone();
-
         let mut adjuncts = self.adjuncts;
         adjuncts.extend(right_stamp.adjuncts);
         adjuncts.insert(right_txid);
@@ -1083,13 +1087,13 @@ impl Stamp<Uncompressed> {
             anchor,
             tachygram_set,
             adjuncts,
-            proof: Box::new(proof),
+            proof: merged_proof,
         })
     }
 
     /// Divides this stamp by a divisor stamp at the same anchor, removing the
-    /// divisor's covered actions, fees and tachygrams. Rerandomizes the
-    /// quotient.
+    /// divisor's covered actions, fees and tachygrams. The quotient is not
+    /// rerandomized.
     ///
     /// Each side supplies borrowed action and fee maps. The quotient's action
     /// digests and tachygrams are the dividend's less the divisor's. A divisor
@@ -1192,8 +1196,7 @@ impl Stamp<Uncompressed> {
             divisor_pcd,
         )?;
 
-        let anchor = pcd.data().1;
-        let proof = app.rerandomize(pcd, rng)?.proof().clone();
+        let (proof, (_, anchor)) = pcd.into_parts();
 
         Ok(Self {
             anchor,
@@ -1208,7 +1211,44 @@ impl Stamp<Uncompressed> {
         })
     }
 
-    /// Compresses the stamp's proof.
+    /// Rerandomizes the stamp's full proof with fresh randomness.
+    ///
+    /// Afterwards the proof no longer shows the headers of the proofs its last
+    /// step consumed; Ragu intends, without a proof, that it can no longer be
+    /// matched to them. The stamp's own header and its action and tachygram set
+    /// polynomials stay visible: rerandomizing does not hide them. Call this
+    /// before compressing a stamp for publication or handing a full proof to
+    /// someone else.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ragu::Error`] if the proof system fails.
+    pub fn rerandomize<RNG: CryptoRng>(
+        self,
+        rng: &mut RNG,
+        app: &App<'_>,
+    ) -> Result<Self, ragu::Error> {
+        let bridge = bridge_hash(self.tachygram_set.into()).into();
+        let pcd = self.proof.carry::<Transaction>((bridge, self.anchor));
+        let (proof, _) = app.rerandomize(pcd, rng)?.into_parts();
+        Ok(Self {
+            proof: Box::new(proof),
+            ..self
+        })
+    }
+
+    /// Compresses the stamp's proof for publication, without rerandomizing it.
+    ///
+    /// Rerandomize first with [`Self::rerandomize`]. A proof compressed without
+    /// it still verifies, but it reveals which step produced it (for example a
+    /// merge or a lift) and carries challenges that link it to the proofs that
+    /// step consumed, such as a stamp the reader saw before it was merged or
+    /// lifted.
+    ///
+    /// The proof carries this stamp's own header: the bridge hash of
+    /// [`Self::tachygram_set`], and [`Self::anchor`]. Compression does not
+    /// check them against the proof: if either was changed after proving,
+    /// this succeeds and the compressed stamp fails verification.
     ///
     /// # Errors
     ///
