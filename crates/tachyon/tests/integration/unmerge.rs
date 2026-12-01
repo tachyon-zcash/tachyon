@@ -19,8 +19,8 @@ use crate::fixtures::{
     mock_sighash, mock_txid,
     pool::PoolSim,
     wallet::{
-        WalletSim, alice, alice_max_fee_note, bob, later_output, lifted, merged, output_plan,
-        outputs_with_fees, shared_sk,
+        WalletSim, alice, alice_max_fee_note, bob, compressed, later_output, lifted, merged,
+        output_plan, outputs_with_fees, shared_sk,
     },
 };
 
@@ -56,7 +56,10 @@ fn unmerge_removes_a_divisor_across_merge_boundaries() {
             .clone()
             .unmerge(rng, app, divisor, bob_txid)
             .unwrap();
-        let stripped: Vec<_> = adjuncts.into_iter().map(bundle::Bundle::strip).collect();
+        let stripped: Vec<_> = adjuncts
+            .into_iter()
+            .map(|body| compressed(app, &body).strip())
+            .collect();
         assert_eq!(
             unmerged.stamp.adjuncts,
             stripped.iter().map(mock_txid).collect()
@@ -118,7 +121,7 @@ fn unmerge_hostless_quotient_fails_coverage_on_its_host() {
     carol.stamp = rehosted.unmerge(rng, app, alice.stamp, alice_txid).unwrap();
     assert_eq!(carol.fee.v_fee, carol_fee);
     assert_eq!(carol.stamp.adjuncts, BTreeSet::from([bob_txid]));
-    let stripped_bob = bob.strip();
+    let stripped_bob = compressed(app, &bob).strip();
     carol
         .verify(
             rng,

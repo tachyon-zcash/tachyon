@@ -174,17 +174,18 @@ See [Aggregation](./aggregation.md) for transaction categories, block layout, an
 
 ## Wire Format
 
-The first byte `tachyonBundleState` selects one of three bundle states:
+The first byte `tachyonBundleState` selects the bundle state and, for a proof stamp, the proof profile:
 
 | value | state | bundle contents |
 | --- | --- | --- |
 | `0b0000_0000` | non-tachyon | no bundle |
 | `0b0000_0001` | stamped (`Stamp`) | bundle with tachygrams, fee, fee change, anchor, tachygram set commitment, adjunct txids, proof |
 | `0b0000_0010` | stripped (`()`) | bundle with tachygrams, fee and fee change |
+| `0b0000_0011` | aggregated | bundle body and stamp trailer with a compressed aggregator proof |
 
 ### Bundle body {#bundle-body}
 
-When `tachyonBundleState` is not `0x00`, the state byte is followed by the bundle body, which is the same in both remaining states:
+For every nonzero state above, the state byte is followed by the same bundle body:
 
 | Section | Name | Format | Description |
 | --- | --- | --- | --- |
@@ -212,7 +213,7 @@ The memo is effecting data, so the transaction sighash covers it and `auth_diges
 
 ### Stamp trailer {#stamp-trailer}
 
-When `tachyonBundleState == 0x01`, the bundle body is followed by a stamp trailer:
+For `tachyonBundleState` values `0x01` and `0x03`, the bundle body is followed by a stamp trailer:
 
 | Name | Format | Description |
 | --- | --- | --- |

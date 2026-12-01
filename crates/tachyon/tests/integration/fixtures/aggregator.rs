@@ -2,6 +2,12 @@
 //! publication, decompressed at aggregator rank, and merged, unmerged and
 //! lifted there.
 
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::hash::{Hash as _, Hasher as _};
+use std::hash::DefaultHasher;
+
 use polynomials::AggregatorRank;
 use ragu::{
     AcceleratedProver, Application, Pcd, WalletRank,
@@ -9,13 +15,20 @@ use ragu::{
     pasta::Pasta,
     pcd::profile::{Aggregator, Decompression, Profiled},
 };
-use rand::rngs::StdRng;
+use rand::{SeedableRng as _, rngs::StdRng};
 use zcash_tachyon::{
-    BlockHeight,
-    stamp::proof::{HEADER_SIZE, new_application, pool},
+    BlockHeight, Bundle, Tachygram, TachygramSetCommit, VerificationError,
+    stamp::{
+        Stamp, Uncompressed,
+        proof::{HEADER_SIZE, new_application, pool},
+    },
 };
 
-use super::{ApplicationLease, ApplicationPool, keyed_rng, pool::PoolSim};
+use super::{
+    ApplicationLease, ApplicationPool, Proved, keyed_rng, mock_sighash, mock_txid,
+    pool::PoolSim,
+    wallet::{compressed, stamp_key},
+};
 
 /// Tests that need a separate wallet application must lease it first.
 pub fn aggregator() -> ApplicationLease<
@@ -42,6 +55,94 @@ pub fn aggregator() -> ApplicationLease<
         new_application::<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>(context)
             .unwrap()
     })
+}
+
+/// The bundle as the aggregator holds it after decompressing its publication.
+pub(crate) fn imported(
+    app: &Application<
+        'static,
+        Profiled<Pasta, Aggregator<HEADER_SIZE>>,
+        AggregatorRank,
+        HEADER_SIZE,
+        AcceleratedProver,
+    >,
+    bundle: &Bundle<Stamp<Uncompressed>>,
+) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>> {
+    static IMPORTED: Proved<
+        Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+    > = Proved::new("imported_stamp");
+    IMPORTED.get(&stamp_key(bundle), |rng| {
+        let body = compressed(app.context().wallet(), bundle);
+        let actions = body.verify_covered(&[]).unwrap().0.into_iter().collect();
+        let tachygrams = body
+            .actions
+            .iter()
+            .flat_map(|action| <[Tachygram; 2]>::from(action.tachygrams))
+            .chain([body.fee_auth])
+            .collect();
+        body.stamp
+            .decompress(rng, app, &actions, &tachygrams)
+            .unwrap()
+    })
+}
+
+/// `left` with `right` merged into it under the aggregator profile, listing
+/// `right`'s txid.
+pub(crate) fn aggregated(
+    app: &Application<
+        'static,
+        Profiled<Pasta, Aggregator<HEADER_SIZE>>,
+        AggregatorRank,
+        HEADER_SIZE,
+        AcceleratedProver,
+    >,
+    left: &Bundle<Stamp<Uncompressed>>,
+    right: &Bundle<Stamp<Uncompressed>>,
+) -> Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>> {
+    static AGGREGATED: Proved<
+        Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+        (Vec<u8>, Vec<u8>, [u8; 32]),
+    > = Proved::new("aggregated_stamp");
+    let right_txid = mock_txid(right);
+    let key = (stamp_key(left), stamp_key(right), right_txid);
+    let mut seed = DefaultHasher::new();
+    (AGGREGATED.name, &key).hash(&mut seed);
+    AGGREGATED.get_keyed(key, || {
+        let rng = &mut StdRng::seed_from_u64(seed.finish());
+        imported(app, left)
+            .merge(rng, app, imported(app, right), right_txid)
+            .unwrap()
+    })
+}
+
+/// Compress `stamp` and verify it as `host`'s publication covering `adjuncts`.
+pub(crate) fn verify_on(
+    app: &Application<
+        'static,
+        Profiled<Pasta, Aggregator<HEADER_SIZE>>,
+        AggregatorRank,
+        HEADER_SIZE,
+        AcceleratedProver,
+    >,
+    rng: &mut StdRng,
+    host: &Bundle<Stamp<Uncompressed>>,
+    stamp: Stamp<ragu::Proof<Profiled<Pasta, Aggregator<HEADER_SIZE>>, AggregatorRank>>,
+    adjuncts: &[&Bundle<()>],
+) -> Result<TachygramSetCommit, VerificationError> {
+    let published = stamp
+        .rerandomize(rng, app)
+        .map_err(VerificationError::Proof)?
+        .compress(rng, app)
+        .map_err(VerificationError::Proof)?;
+    publication(host, published).verify(rng, app, &mock_sighash(host.commitment()), adjuncts)
+}
+
+/// `host`'s body carrying `stamp`, as a block or mempool carries it.
+pub(crate) fn publication(
+    host: &Bundle<Stamp<Uncompressed>>,
+    stamp: zcash_tachyon::Aggregate,
+) -> Bundle<zcash_tachyon::Aggregate> {
+    host.clone().with_stamp(stamp)
 }
 
 /// The wallet compresses a span of `chain`, and the aggregator imports it with
