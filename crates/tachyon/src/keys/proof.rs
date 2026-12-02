@@ -21,7 +21,7 @@ use crate::{entropy::ActionRandomizer, primitives::effect, reddsa};
 /// [`crate::stamp::Plan::prove`], [`crate::witness::note_seed`], and
 /// [`crate::witness::spend_action`] (witnessed by
 /// [`NoteSeed`](crate::stamp::proof::delegation::NoteSeed) and
-/// [`SpendAction`](crate::stamp::proof::stamp::SpendAction)).
+/// [`SpendAction`](crate::stamp::proof::transaction::SpendAction)).
 #[derive(Clone, Copy, Debug)]
 pub struct ProofAuthorizingKey {
     /// The spend validating key `ak = [ask] G`.

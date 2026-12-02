@@ -45,7 +45,7 @@ Because `EPOCH_SIZE` divides $2^{32}$, the last epoch is full and ends at `BLOCK
 | Parameter | Value | Defined in |
 | --------- | ----- | ---------- |
 | `NF_DERIVATION_WIDTH`, the derivation window | 16 epochs, four groups of the Poseidon rate | `nullifier.rs` |
-| Published tachygrams | $\neq 0$ | `stamp/proof/spend.rs`, `stamp/proof/output.rs`, `stamp/proof/stamp.rs` |
+| Published tachygrams | $\neq 0$ | `stamp/proof/spend.rs`, `stamp/proof/output.rs`, `stamp/proof/transaction.rs` |
 | Cubic non-residue of the indexed multiset | 2 | `collections/indexed_multiset.rs` |
 | Quadratic non-residue of the QR classes | 5 | `collections/qr.rs` |
 | `QrProfile::MAX_DEPTH` | 32 | `primitives/qr.rs` |
